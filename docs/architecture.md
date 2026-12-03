@@ -88,6 +88,7 @@
 - `GET /api/wallet` / `/api/transactions` / `/api/dashboard` — 钱包 / 交易（summary + 按 api-key 的 by_key + 明细）/ 仪表盘
 - `POST/GET /api/sharings` + `PATCH /api/sharings/:id` — key 上架 / 列表 / 编辑（PATCH 部分更新：暂停 · 恢复 · 下线，以及上架时的全部设置）
 - `POST /api/admin/credits` / `GET /api/admin/users` + `PATCH /api/admin/users/:id`（仅改部门） / `usage` / `models` CRUD — 管理（role=admin）
+- `GET /api/admin/sharings` — 共享概览：哪些成员共享了模型、共享了哪些模型（按成员 / 按模型两组聚合，不含任何 key 值）
 - `GET/POST /api/admin/departments` + `PATCH/DELETE /api/admin/departments/:id` — 部门管理（role=admin）
 - `POST/GET /api/raise-requests` + `POST /api/admin/raise-requests/:id/{approve,reject}` — 加额申请 / 审批
 - `GET /api/ops/runtime` / `users`，`POST /api/ops/credits` — 运营者视图（role=ops）

@@ -6258,6 +6258,7 @@ mod tests {
             "mk-search",
             "ak-search",
             "emp-search",
+            "share-admin-search",
             "model-search",
             "od-search",
             "ops-search",
