@@ -10767,8 +10767,9 @@ function bind() {
     /// 轴：这个数字在客户端有**一个定义、多个写者**，其中 `inlineOpsTopup`（运营者给**自己**
     /// 充值后的自刷新）自己又取了一次 `/api/wallet`，且只读 `w.balance`（永久额那一半）。
     /// 赠送点数是**可花、会过期**的真钱（`gift.rs` 的清扫真的把它划走），而
-    /// `gift::ensure_daily_gift` 挂在**每个已认证请求**与 `GET /api/wallet` 上、
-    /// **与角色无关** ⇒ 运营者/管理员恒有 `gift_balance > 0`。于是给自己充值后侧栏
+    /// `gift::ensure_daily_gift` 不在鉴权路径上，而由需要「可用余额含当天赠送」的读取点各自
+    /// 调用（`forward`／`forward_stream` 与 `GET /api/wallet`）、**与角色无关** ⇒ 注册后 10 天
+    /// 窗口内运营者/管理员也有 `gift_balance > 0`。于是给自己充值后侧栏
     /// **立刻少掉当天赠送额**，且永不自愈（`loadSession` 只在会话建立时跑）；同一条路径
     /// 还绕过了缓存槽的唯一写者 ⇒ `Live.wallet` 停在充值前的载荷。实测 `balance=100 +
     /// gift=1`、充值 +100 ⇒ 屏幕 **200**、真值 **201**；`Live.wallet.available` 仍是 **101**。
