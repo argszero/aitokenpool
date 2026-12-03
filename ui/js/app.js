@@ -2959,7 +2959,88 @@
       renderOrg();
     } else if (tab === "models") {
       renderAdminModels();
+    } else if (tab === "sharings") {
+      renderAdminSharings();
     }
+  }
+
+  /* --- 共享概览（issue #456）：哪些成员共享了模型、共享了哪些模型 --- */
+
+  // 数据来自 GET /api/admin/sharings（{users, models, totals}），一组请求回答两个互为反面的问题。
+  // 零 mock（同管理视图其余三个支）：加载失败 → 空态 + 重试，绝不回退本地表。
+  // 两张表的列数（6 / 5）必须与 `ui/index.html` 的表头、空态行、失败行四处一致 —— `table_gate` 盯着这件事。
+  function renderAdminSharings() {
+    if (!Live.adminSharings) {
+      $("#share-admin-stats").innerHTML = "";
+      setLiveError($("#share-admin-users"), loadErrorRow(6, T("admin.share.loadFail"), T("err.loadFail")), () => loadAdmin());
+      setLiveError($("#share-admin-models"), loadErrorRow(5, T("admin.share.loadFail"), T("err.loadFail")), () => loadAdmin());
+      pulseTbody($("#share-admin-users"));
+      pulseTbody($("#share-admin-models"));
+      return;
+    }
+    const d = Live.adminSharings;
+    const allUsers = d.users || [];
+    const allModels = d.models || [];
+    const t = d.totals || {};
+    // `keys` 恒为三种状态齐全（后端 `StatusCounts` 序列化），缺省只防后端还没升级时的空对象
+    const tk = t.keys || { on: 0, paused: 0, off: 0 };
+    $("#share-admin-stats").innerHTML = [
+      stat(T("admin.share.stats.users"), T("cnt.members", { n: t.users || 0 }), T("admin.share.stats.users.sub")),
+      stat(T("admin.share.stats.models"), T("cnt.models", { n: t.models || 0 }), T("admin.share.stats.models.sub")),
+      stat(T("admin.share.stats.live"), T("cnt.keys", { n: t.keys_live || 0 }), T("admin.share.stats.live.sub", { on: tk.on || 0, paused: tk.paused || 0 })),
+      stat(T("admin.share.stats.off"), T("cnt.keys", { n: tk.off || 0 }), T("admin.share.stats.off.sub")),
+    ].join("");
+
+    // 一个搜索框管两张表：成员名 / 邮箱 / 部门 / 厂商 / 模型名 / 共享者名 任一命中即可
+    const rawQ = ($("#share-admin-search") && $("#share-admin-search").value) || "";
+    const q = rawQ.toLowerCase();
+    const hit = (s) => !q || String(s || "").toLowerCase().includes(q);
+    const users = allUsers.filter((u) => hit(u.name) || hit(u.email) || hit(u.dept_name) ||
+      (u.models || []).some((m) => hit(m.provider) || hit(m.model)));
+    const models = allModels.filter((m) => hit(m.provider) || hit(m.model) ||
+      (m.owners || []).some((o) => hit(o.name) || hit(o.email)));
+
+    // 「共享模型」一列每个模型一枚状态 pill：还有在架的就绿，只剩暂停的黄 —— 与共享页三态口径一致
+    const modelPills = (list) => (list || []).map((m) =>
+      '<span class="pill ' + ((m.keys && m.keys.on > 0) ? "pill-ok" : "pill-warn") + '">' +
+      esc(m.provider) + "/" + esc(m.model) + "</span>").join(" ");
+    // 暂停 / 已下线的拆分只在非零时才写：写一个「暂停 0」是噪声
+    const pausedNote = (k) => (k.paused > 0
+      ? ' <span class="muted" style="font-size:12px">· ' + T("admin.share.keys.break", { on: k.on || 0, paused: k.paused }) + "</span>"
+      : "");
+    const offNote = (k) => (k.off > 0
+      ? ' <span class="muted" style="font-size:12px">· ' + T("admin.share.keys.off", { n: k.off }) + "</span>"
+      : "");
+
+    $("#share-admin-users").innerHTML = users.length ? users.map((u) => {
+      const k = u.keys || { on: 0, paused: 0, off: 0 };
+      return "<tr><td data-label='" + T("admin.share.col.member") + "'><strong>" +
+        hl(u.name || u.email, rawQ) + "</strong>" +
+        "<div class='muted' style='font-size:12px'>" + hl(u.email, rawQ) + "</div></td>" +
+        "<td data-label='" + T("admin.share.col.dept") + "'>" +
+        (u.dept_name ? hl(u.dept_name, rawQ) : '<span class="muted">' + T("common.unassigned") + "</span>") + "</td>" +
+        "<td data-label='" + T("admin.share.col.models") + "'>" + modelPills(u.models) + "</td>" +
+        '<td class="num" data-label="' + T("admin.share.col.live") + '">' + (u.keys_live || 0) +
+        pausedNote(k) + offNote(k) + "</td>" +
+        '<td class="num" data-label="' + T("admin.share.col.used") + '">' + D.fmt(u.used || 0) +
+        ' <span class="muted">/ ' + (u.quota ? D.fmt(u.quota) : "—") + "</span></td>" +
+        "<td data-label='" + T("admin.share.col.last") + "'>" +
+        (u.last_created_at ? timeCell(u.last_created_at, true) : '<span class="muted">—</span>') + "</td></tr>";
+    }).join("") : emptyRow(6, T("admin.share.empty.users"), T("admin.share.empty.users.sub"));
+
+    $("#share-admin-models").innerHTML = models.length ? models.map((m) => {
+      const k = m.keys || { on: 0, paused: 0, off: 0 };
+      const owners = (m.owners || []).map((o) => esc(o.name || o.email)).join(", ");
+      return "<tr><td data-label='" + T("admin.share.col.provider") + "'><strong>" + hl(m.provider, rawQ) + "</strong></td>" +
+        "<td data-label='" + T("admin.share.col.model") + "'><code>" + hl(m.model, rawQ) + "</code></td>" +
+        '<td class="num" data-label="' + T("admin.share.col.sharers") + '">' + (m.sharers || 0) + "</td>" +
+        '<td class="num" data-label="' + T("admin.share.col.live") + '">' + (m.keys_live || 0) +
+        pausedNote(k) + offNote(k) + "</td>" +
+        "<td data-label='" + T("admin.share.col.owners") + "'>" + (owners || '<span class="muted">—</span>') + "</td></tr>";
+    }).join("") : emptyRow(5, T("admin.share.empty.models"), T("admin.share.empty.models.sub"));
+
+    pulseTbody($("#share-admin-users"));
+    pulseTbody($("#share-admin-models"));
   }
 
   /* --- 模型管理（rant 2026-08-19T20:40:29：管理员模型信息 CRUD） --- */
@@ -3103,6 +3184,7 @@
     try { await liveLoad("departments", "/api/admin/departments"); } catch (e) { Live.departments = null; }
     try { await liveLoad("raiseRequests", "/api/raise-requests"); } catch (e) { Live.raiseRequests = null; }
     try { await liveLoad("adminModels", "/api/admin/models"); } catch (e) { Live.adminModels = null; }
+    try { await liveLoad("adminSharings", "/api/admin/sharings"); } catch (e) { Live.adminSharings = null; }
     renderAdmin();
   }
 
@@ -3674,9 +3756,10 @@
   function resetSessionQueryState() {
     // 市场：搜索框 + 三枚筛选下拉（与「清除筛选」按钮同源）
     resetMarketFilters();
-    // 其余五个视图各自的搜索框（值 + × 按钮态一起，走 `wireSearch` 自己的清除器）
+    // 其余各视图的搜索框（值 + × 按钮态一起，走 `wireSearch` 自己的清除器）
     resetSearch($("#ak-search"));
     resetSearch($("#emp-search"));
+    resetSearch($("#share-admin-search"));
     resetSearch($("#model-search"));
     resetSearch($("#od-search"));
     resetSearch($("#ops-search"));
@@ -3879,6 +3962,7 @@
     opsRuntime: null,    // P2-C GET /api/ops/runtime
     opsUsers: null,      // P2-C GET /api/ops/users
     adminModels: null,   // rant 20:40:29 GET /api/admin/models（管理表格数据源）
+    adminSharings: null, // issue #456 GET /api/admin/sharings → {users, models, totals}
   };
 
   // 身份边界（C2132）：`Live` 是**按会话**缓存，必须在**会话结束**（exitGuest：登出 / 401）
@@ -4873,6 +4957,9 @@
 
     // 模型管理（rant 2026-08-19T20:40:29）：搜索 / 添加 / 编辑 / 删除 / 表单
     wireSearch($("#model-search"), renderAdmin);
+
+    // 共享概览（issue #456）：一个搜索框同时过滤「共享成员」与「共享模型」两张表
+    wireSearch($("#share-admin-search"), renderAdmin);
 
     $("#add-model-btn").addEventListener("click", () => openModelForm(null));
     $("#model-confirm").addEventListener("click", (e) => withLoading(e.currentTarget, confirmModel));

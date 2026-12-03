@@ -738,6 +738,8 @@ pub fn router() -> Router<AppState> {
             axum::routing::patch(admin::patch_user),
         )
         .route("/api/admin/usage", get(admin::usage))
+        // 共享概览（issue #456）：哪些成员共享了模型、共享了哪些模型
+        .route("/api/admin/sharings", get(admin::sharings))
         // P2-C：部门管理 / 加额审批 / 运营者
         .route("/api/admin/departments", get(org::list).post(org::create))
         .route(
@@ -1388,6 +1390,144 @@ mod tests {
     }
 
     // --- 管理员模型信息 CRUD（rant 2026-08-19T20:40:29） ---
+
+    /// issue #456：`GET /api/admin/sharings` —— 哪些成员共享了模型、共享了哪些模型。
+    ///
+    /// 四个面同时断言，因为它们是同一条聚合的四条边：
+    /// ① 非管理员 403（与 `/api/admin/*` 其余端点同一条守卫）；
+    /// ② 两个成员各上架 → `users` 每人一条、各自只列**自己**的模型；`models` 按**模型**计数，
+    ///    两人共享同一个模型时 `sharers` 是 2 人而不是 2 条上架；
+    /// ③ 软删（`status='off'`）的行退出两个清单，但仍被 `totals.keys.off` 记着 ——
+    ///    「不供货」与「不存在」不是一回事；
+    /// ④ 响应里没有任何 key 值：明文、掩码、密文一律不许出现（后端连这一列都没 SELECT）。
+    #[tokio::test]
+    async fn admin_sharings_lists_who_shared_what() {
+        let st = test_state("adminshare");
+        let admin = login_bearer(&st, "admin@aitokenpool.local", "admin1234").await;
+        let demo = login_bearer(&st, "demo@aitokenpool.local", "demo1234").await;
+
+        // 种子自带若干上架行（`seed_test_users`）—— 本测试验的是聚合本身，先清空作基线，
+        // 否则期望值会被种子里的条数绑住、并在种子变化时无声漂移。
+        {
+            let conn = st.db.lock().unwrap();
+            conn.execute("DELETE FROM keys", []).unwrap();
+        }
+
+        // ① 非管理员 → 403
+        let (s, body) = get(st.clone(), "/api/admin/sharings", Some(&demo)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "非 admin 应 403: {body}");
+
+        // ② demo 走真实入口上架一条
+        let (s, body) = post(
+            st.clone(),
+            "/api/sharings",
+            r#"{"provider":"deepseek","plan":"deepseek-paygo","model":"deepseek-flash","key":"sk-demosecret9999","quota":500}"#,
+            Some(&demo),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "body: {body}");
+
+        // 另一位成员：直接建号 + 两条上架（同一模型一条在架、另一个模型一条已软删），
+        // 不依赖第二次登录 —— 这里要验的是聚合，不是登录流程。
+        let other_id = {
+            let conn = st.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO users (email, password_hash, name, role) \
+                 VALUES ('sharer@x.local', 'x', 'Sharer', 'user')",
+                [],
+            )
+            .unwrap();
+            let uid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO keys (owner_id, provider, plan, model, status, encrypted_key, quota, used) \
+                 VALUES (?1, 'deepseek', 'deepseek-paygo', 'deepseek-flash', 'on', 'placeholder', 100, 0)",
+                [uid],
+            )
+            .unwrap();
+            // 已软删：模型刻意选另一个，好断言它既不进成员名下也不进模型清单
+            conn.execute(
+                "INSERT INTO keys (owner_id, provider, plan, model, status, encrypted_key, quota, used) \
+                 VALUES (?1, 'deepseek', 'deepseek-paygo', 'gone-model', 'off', 'placeholder', 100, 0)",
+                [uid],
+            )
+            .unwrap();
+            uid
+        };
+
+        let (s, body) = get(st.clone(), "/api/admin/sharings", Some(&admin)).await;
+        assert_eq!(s, StatusCode::OK, "body: {body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+
+        // ② 按成员：恰好两位，各自只列自己的模型
+        let users = v["users"].as_array().unwrap();
+        let mut emails: Vec<&str> = users.iter().map(|u| u["email"].as_str().unwrap()).collect();
+        emails.sort();
+        assert_eq!(
+            emails,
+            vec!["demo@aitokenpool.local", "sharer@x.local"],
+            "共享成员名册应是这两位: {body}"
+        );
+        let demo_row = users
+            .iter()
+            .find(|u| u["email"] == "demo@aitokenpool.local")
+            .unwrap();
+        assert_eq!(demo_row["keys"]["on"], 1, "demo: {demo_row}");
+        assert_eq!(
+            demo_row["quota"].as_f64().unwrap(),
+            500.0,
+            "demo: {demo_row}"
+        );
+        let demo_models = demo_row["models"].as_array().unwrap();
+        assert_eq!(demo_models.len(), 1, "demo 只共享一个模型: {demo_row}");
+        assert_eq!(demo_models[0]["model"], "deepseek-flash");
+
+        let other_row = users
+            .iter()
+            .find(|u| u["email"] == "sharer@x.local")
+            .unwrap();
+        assert_eq!(other_row["user_id"].as_i64().unwrap(), other_id);
+        assert_eq!(other_row["keys"]["on"], 1, "other: {other_row}");
+        assert_eq!(other_row["keys"]["off"], 1, "other: {other_row}");
+        assert_eq!(other_row["keys_live"], 1, "other: {other_row}");
+        let other_models = other_row["models"].as_array().unwrap();
+        assert_eq!(
+            other_models.len(),
+            1,
+            "已软删的模型不该出现在成员名下: {other_row}"
+        );
+        assert_eq!(other_models[0]["model"], "deepseek-flash");
+
+        // ② 按模型：deepseek-flash 由 2 **人**共享（不是 2 条上架里的重复计数）
+        let models = v["models"].as_array().unwrap();
+        assert_eq!(
+            models.len(),
+            1,
+            "只有 deepseek-flash 还在货架上（gone-model 已下线）: {body}"
+        );
+        assert_eq!(models[0]["model"], "deepseek-flash");
+        assert_eq!(models[0]["sharers"], 2, "两位共享者: {body}");
+        assert_eq!(models[0]["keys_live"], 2);
+        assert_eq!(models[0]["owners"].as_array().unwrap().len(), 2);
+
+        // ③ 总数：两条在架、一条已下线；成员与模型各计去重后的「还在供货」数
+        assert_eq!(v["totals"]["users"], 2, "totals: {body}");
+        assert_eq!(v["totals"]["models"], 1, "totals: {body}");
+        assert_eq!(v["totals"]["keys"]["on"], 2);
+        assert_eq!(v["totals"]["keys"]["off"], 1);
+        assert_eq!(v["totals"]["keys_live"], 2);
+
+        // ④ 没有任何 key 值
+        assert!(!body.contains("sk-demosecret"), "不得泄露明文: {body}");
+        assert!(!body.contains("****"), "不得出现掩码: {body}");
+        assert!(
+            !body.contains(crate::crypto::PREFIX),
+            "不得出现密文: {body}"
+        );
+        assert!(
+            !body.contains("encrypted"),
+            "响应里不该出现 encrypted_key 字段: {body}"
+        );
+    }
 
     #[tokio::test]
     async fn admin_models_crud_full_cycle() {

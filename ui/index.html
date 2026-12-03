@@ -605,11 +605,12 @@
         <div>
           <div class="crumb" data-i18n="admin.crumb">/ 管理视图</div>
           <h2 data-i18n="view.admin">管理视图</h2>
-          <p data-i18n="view.admin.sub">管理员角色专属：成员点数 · 用量报表 · 组织管理 · 模型管理（普通用户无此视图）</p>
+          <p data-i18n="view.admin.sub">管理员角色专属：成员点数 · 共享概览 · 用量报表 · 组织管理 · 模型管理（普通用户无此视图）</p>
         </div>
       </header>
       <div class="tabs" id="admin-tabs">
         <button class="tab active" data-admin-tab="employees" data-i18n="admin.tab.employees">成员管理</button>
+        <button class="tab" data-admin-tab="sharings" data-i18n="admin.tab.sharings">共享概览</button>
         <button class="tab" data-admin-tab="usage" data-i18n="admin.tab.usage">用量报表</button>
         <button class="tab" data-admin-tab="org" data-i18n="admin.tab.org">组织管理</button>
         <button class="tab" data-admin-tab="models" data-i18n="admin.tab.models">模型管理</button>
@@ -638,6 +639,38 @@
         <div class="card mt16">
           <h3><span data-i18n="admin.raise.title">加额申请</span> <span class="muted" style="font-weight:400;font-size:12px" data-i18n="admin.raise.sub">（成员申请 → 管理员批准 / 驳回）</span></h3>
           <div id="raise-requests"></div>
+        </div>
+      </div>
+
+      <!-- 共享概览（issue #456）：哪些成员共享了模型、共享了哪些模型 -->
+      <div class="admin-pane hidden" data-admin-pane="sharings">
+        <div class="stat-grid" id="share-admin-stats"></div>
+        <div class="toolbar">
+          <span class="search">
+            <input id="share-admin-search" class="input" data-i18n-ph="admin.share.search.ph" placeholder="搜索成员 / 部门 / 模型…">
+            <button type="button" class="search-clear" hidden data-i18n-label="mk.clear" aria-label="清空搜索" data-i18n-title="mk.clear" title="清空搜索">×</button>
+          </span>
+          <span class="grow"></span>
+        </div>
+        <div class="card">
+          <h3 data-i18n="admin.share.users.title">共享成员</h3>
+          <p class="card-sub" data-i18n="admin.share.users.sub">谁在共享、共享了哪些模型（正在共享 = 已上架 + 已暂停）</p>
+          <div class="table-wrap compact">
+            <table class="table">
+              <thead><tr><th data-i18n="admin.share.col.member">成员</th><th data-i18n="admin.share.col.dept">部门</th><th data-i18n="admin.share.col.models">共享模型</th><th class="num" data-i18n="admin.share.col.live">正在共享</th><th class="num" data-i18n="admin.share.col.used">已用 / 额度</th><th data-i18n="admin.share.col.last">最近上架</th></tr></thead>
+              <tbody id="share-admin-users"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card mt16">
+          <h3 data-i18n="admin.share.models.title">共享模型</h3>
+          <p class="card-sub" data-i18n="admin.share.models.sub">哪些模型被共享、几个成员在供</p>
+          <div class="table-wrap compact">
+            <table class="table">
+              <thead><tr><th data-i18n="admin.share.col.provider">厂商</th><th data-i18n="admin.share.col.model">模型</th><th class="num" data-i18n="admin.share.col.sharers">共享成员</th><th class="num" data-i18n="admin.share.col.live">正在共享</th><th data-i18n="admin.share.col.owners">共享者</th></tr></thead>
+              <tbody id="share-admin-models"></tbody>
+            </table>
+          </div>
         </div>
       </div>
 
@@ -876,7 +909,7 @@
 
 <script src="js/api.js?v=20261012-1"></script>
 <script src="js/data.js?v=20261017-2"></script>
-<script src="js/i18n.js?v=20261112-2"></script>
-<script src="js/app.js?v=20261112-2"></script>
+<script src="js/i18n.js?v=20261203-1"></script>
+<script src="js/app.js?v=20261203-1"></script>
 </body>
 </html>
