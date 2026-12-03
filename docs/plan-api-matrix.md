@@ -16,12 +16,14 @@
 
 | 客户端 | 首选协议 | 配置方式 |
 |---|---|---|
-| Claude Code | Anthropic | `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` |
+| Claude Code | Anthropic | `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY` |
 | Cursor | OpenAI | Override OpenAI Base URL |
 | Cline / Roo Code | OpenAI 兼容 | Provider 设为 OpenAI Compatible |
 | Codex | OpenAI Responses | 用 Responses 端点 |
 
 Base URL 统一由 AITokenPool 提供（`[server].public_url` 配置），设置页展示；`GET /v1/models` 返回模型与可用 key 列表。
+
+**凭据怎么带**：三个端点都认 `Authorization: Bearer <key>` 与 `x-api-key: <key>` 两种携带方式，两个都带时以 Bearer 为准。前者是平台前端与 OpenAI 兼容客户端的口径，后者是 Anthropic 协议客户端的口径 —— 官方 SDK 读 `ANTHROPIC_API_KEY` 时只发 `x-api-key`，只配这一个变量也能用。
 
 ## 3. 上游接入现状
 

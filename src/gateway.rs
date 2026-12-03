@@ -1,7 +1,7 @@
 //! 网关兼容端点（architecture §6 API 一览）
 //!
 //! P0-B（rant 2026-08-18T09:55:57）：
-//! - POST /v1/chat/completions（OpenAI 兼容，Bearer atk_ API Key 认证）
+//! - POST /v1/chat/completions（OpenAI 兼容，atk_ API Key 认证：`Bearer` 或 `x-api-key`）
 //! - POST /anthropic/v1/messages（Anthropic 兼容）
 //! - GET  /api/models（市场页：models 表 + key 可用性）
 //!
@@ -2472,6 +2472,126 @@ mod tests {
             .unwrap();
         assert!((bal - (12471.0 - 0.0144)).abs() < 1e-9, "consumer={bal}");
         drop(conn);
+        up.abort();
+    }
+
+    /// 同 `post_raw`，但凭据按调用方给的**头名**发。
+    ///
+    /// 本轮问的是「凭据怎么携带」，而 `post_raw` 的 `Option<&str> bearer` 签名把这个轴
+    /// 重新说成「只有 Bearer」—— 那样写出来的测试量不到 `x-api-key`。
+    async fn post_headers(
+        st: AppState,
+        uri: &str,
+        body: &str,
+        headers: &[(&str, String)],
+    ) -> (StatusCode, Vec<u8>) {
+        let mut b = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json");
+        for (name, value) in headers {
+            b = b.header(*name, value.as_str());
+        }
+        let resp = router()
+            .with_state(st)
+            .oneshot(b.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 8 * 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec();
+        (status, bytes)
+    }
+
+    /// 入站凭据的两种携带方式（rant 2026-12-03T17:32:01）。
+    ///
+    /// 缺陷：`/anthropic/v1/messages` 是 Anthropic 协议的端点，而 `AuthUser` 只认
+    /// `Authorization: Bearer`。官方 Anthropic SDK 读 `ANTHROPIC_API_KEY` ⇒ 发 `x-api-key`
+    /// ⇒ 一律 401 `{"error":"unauthorized"}`，被界面报成「API 密钥无效」。出站方向本来就按协议
+    /// 分（`forward` 对 anthropic 上游发 `x-api-key`），缺的是入站这一半。
+    ///
+    /// 四条腿，判据是**状态码**（响应体只说 unauthorized，分不出读的是哪个头）：
+    /// 1. 只带 `x-api-key` ⇒ **200** —— 改前这里是 401，这条腿就是本次的回归腿；
+    /// 2. 两个头都不带 ⇒ 401 —— 放宽没有放宽到「无凭据也进」；
+    /// 3. 两个都带、Bearer 有效而 `x-api-key` 是废值 ⇒ 200（**Bearer 优先**，既有客户端不动）；
+    /// 4. `Authorization` 存在但不是 Bearer 形态 ＋ `x-api-key` 有效 ⇒ 200（回退的触发条件）。
+    #[tokio::test]
+    async fn the_anthropic_endpoint_accepts_the_protocols_own_credential_header() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let up = tokio::spawn(fake_upstream(listener));
+        let base = format!("http://127.0.0.1:{port}");
+
+        // plan 只暴露 openai_chat 端点 ⇒ 入站 anthropic 会转成 openai_chat 出去，
+        // 正好落到 fake_upstream 的 /chat/completions（与 e2e 那条反向转换同形）。
+        let st = test_state_eps("xak", "test-plan", &["openai_chat"], &base);
+        {
+            let conn = st.db.lock().unwrap();
+            models_row(&conn, "test", "test-model", 10.0, 20.0);
+        }
+        insert_key(&st, 401, 1, "test-model", "test-plan");
+        let key = login_key(st.clone()).await;
+        let body =
+            r#"{"model":"test-model","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}"#;
+
+        // ① 只带 x-api-key：Anthropic 协议客户端的默认携带方式
+        let (s, bytes) = post_headers(
+            st.clone(),
+            "/anthropic/v1/messages",
+            body,
+            &[("x-api-key", key.clone())],
+        )
+        .await;
+        assert_eq!(
+            s,
+            StatusCode::OK,
+            "只带 x-api-key 必须通过认证: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+
+        // ② 无凭据 ⇒ 401
+        let (s, _) = post_headers(st.clone(), "/anthropic/v1/messages", body, &[]).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "没有凭据头必须 401");
+
+        // ③ 两个都带：Bearer 优先，废掉的 x-api-key 不影响结果
+        let (s, bytes) = post_headers(
+            st.clone(),
+            "/anthropic/v1/messages",
+            body,
+            &[
+                ("authorization", format!("Bearer {key}")),
+                ("x-api-key", "atk_live_000000000000000000000000".to_string()),
+            ],
+        )
+        .await;
+        assert_eq!(
+            s,
+            StatusCode::OK,
+            "Bearer 优先，既有客户端行为不变: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+
+        // ④ Authorization 不是 Bearer 形态 ⇒ 回退到 x-api-key
+        let (s, bytes) = post_headers(
+            st.clone(),
+            "/anthropic/v1/messages",
+            body,
+            &[
+                ("authorization", "Basic Zm9vOmJhcg==".to_string()),
+                ("x-api-key", key.clone()),
+            ],
+        )
+        .await;
+        assert_eq!(
+            s,
+            StatusCode::OK,
+            "非 Bearer 的 Authorization 不得挡住 x-api-key: {}",
+            String::from_utf8_lossy(&bytes)
+        );
         up.abort();
     }
 

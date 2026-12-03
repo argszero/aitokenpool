@@ -3,7 +3,7 @@
 //! P0-A（rant 2026-08-17T22:21:52）：
 //! - GET /healthz → {"status":"ok","version":"<CARGO_PKG_VERSION>"}（取自 env!("CARGO_PKG_VERSION")，不得写死）
 //! - POST /api/auth/login → 200 {api_key} / 401
-//! - POST /api/api-keys / GET /api/api-keys（Bearer 认证）
+//! - POST /api/api-keys / GET /api/api-keys（已认证）
 //!
 //! P0-B（rant 2026-08-18T09:55:57）：
 //! - POST /v1/chat/completions / POST /anthropic/v1/messages（网关）
@@ -151,7 +151,18 @@ pub fn internal(e: impl std::fmt::Display) -> ApiErr {
     )
 }
 
-/// 已认证用户（Bearer 提取器）：无效 key → 401
+/// 已认证用户（凭据提取器）：凭据无效或缺失 → 401
+///
+/// **凭据怎么携带**（rant 2026-12-03T17:32:01）：`Authorization: Bearer <key>` 为主；该头
+/// 缺失、或存在但不是 `Bearer` 形态时，回退读 Anthropic 协议自己的 `x-api-key: <key>`。
+/// 官方 Anthropic SDK 从 `ANTHROPIC_API_KEY` 就发这个头，而入站这一半此前只认 Bearer
+/// ⇒ 同一把有效 key 在 `/anthropic/v1/messages` 上被报成「API 密钥无效」，用户只会去换 key。
+/// 出站方向本来就是按协议分的（`gateway::forward` 对 anthropic 上游发 `x-api-key`、
+/// 对 openai/responses 发 `Bearer`），缺的只是入站那一半。
+///
+/// 两个头是**同一把 key 的两种携带方式**，不是两种凭据强度：校验仍走同一个
+/// `dao::find_api_key_user_and_id`，角色仍从那条记录读；两个都带时 Bearer 优先，所以既有
+/// 客户端的行为一点不变。
 #[derive(Debug, Clone)]
 pub struct AuthUser {
     pub user_id: i64,
@@ -168,12 +179,7 @@ impl FromRequestParts<AppState> for AuthUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let header = parts
-            .headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let key = header.strip_prefix("Bearer ").ok_or_else(unauthorized)?;
+        let key = presented_key(parts).ok_or_else(unauthorized)?;
         let conn = state.db.lock().map_err(|_| internal("db lock poisoned"))?;
         match dao::find_api_key_user_and_id(&conn, key) {
             Some((user_id, api_key_id, role)) => {
@@ -187,6 +193,26 @@ impl FromRequestParts<AppState> for AuthUser {
             None => Err(unauthorized()),
         }
     }
+}
+
+/// 请求带来的 API Key：`Authorization: Bearer <key>` 优先，否则 Anthropic 协议的 `x-api-key`。
+///
+/// 回退只在「`Authorization` 缺失、或存在但不是 `Bearer` 形态」时发生 —— 一个写得不对的
+/// Bearer 不会被另一个头悄悄救回来，否则「凭据错」与「凭据没带」在排障时又混成一种。
+fn presented_key(parts: &Parts) -> Option<&str> {
+    let bearer = parts
+        .headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    bearer.or_else(|| {
+        parts
+            .headers
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+    })
 }
 
 /// GET /healthz
@@ -611,7 +637,7 @@ pub struct ChangePasswordReq {
 }
 
 /// POST /api/auth/change-password：旧密码校验 + 新密码 argon2 更新（rant 2026-08-19T14:35:05，
-/// 初始管理员登录后改密；Bearer 认证，任意已登录用户可改自己的密码）
+/// 初始管理员登录后改密；已认证用户可改自己的密码）
 pub async fn change_password(
     State(st): State<AppState>,
     auth: AuthUser,

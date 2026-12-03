@@ -182,7 +182,7 @@ pub fn revoke_api_key(conn: &Connection, user_id: i64, key_id: i64) -> Result<bo
     Ok(n == 1)
 }
 
-/// Bearer 认证：按 key 查归属用户 + api_key id + 角色 → Some((user_id, api_key_id, role))
+/// API Key 认证：按 key 查归属用户 + api_key id + 角色 → Some((user_id, api_key_id, role))
 pub fn find_api_key_user_and_id(conn: &Connection, key: &str) -> Option<(i64, i64, String)> {
     conn.query_row(
         "SELECT a.user_id, a.id, u.role FROM api_keys a \
