@@ -663,8 +663,9 @@ wallet.rs:  "available": balance + gift_balance      // 赠送是可花、会过
 try { const w = await api.get("/api/wallet"); if (w) D.USER.balance = w.balance; … } catch (e) {}
 ```
 
-`gift::ensure_daily_gift` 挂在**每个已认证请求**与 `GET /api/wallet` 上、**与角色无关** ⇒
-运营者/管理员恒有 `gift_balance > 0` ⇒ 给自己充值后侧栏**立刻少掉当天赠送额**，且永不自愈
+`gift::ensure_daily_gift` 不在鉴权路径上，而由需要「可用余额含当日赠送」的读取点各自调用
+（`forward`／`forward_stream` 与 `GET /api/wallet`）、**与角色无关** ⇒ 注册后 10 天赠送窗口内
+运营者/管理员也有 `gift_balance > 0` ⇒ 给自己充值后侧栏**立刻少掉当天赠送额**，且永不自愈
 （`loadSession` 只在会话建立时跑）；同一条路径还**绕过缓存槽的唯一写者**，`Live.wallet` 停在充值前的
 载荷。实测 `balance=100 + gift=1`、充值 +100 ⇒ 屏幕 **200**、真值 **201**，`Live.wallet.available` 仍是 **101**。
 
