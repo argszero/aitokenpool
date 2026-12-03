@@ -1,4 +1,4 @@
-//! API Key 管理端点（Bearer 认证）
+//! API Key 管理端点（已认证）
 //!
 //! - P0-A（rant 2026-08-17T22:21:52）：POST 生成（atk_live_ + 24 hex）；GET 列表（脱敏）
 //! - P2-B（rant 2026-08-18T12:02:40）：DELETE /api/api-keys/:id 软删（status → 'revoked'），仅属主

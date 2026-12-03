@@ -31,7 +31,7 @@
 | `sse.rs` | 流式 SSE 跨协议转换 + usage 计量 |
 | `billing.rs` | 计量计费：token → 价格 → CNY 锚定点数（1 点 = 1 元，5 位小数）；高峰时段计价 |
 | `gift.rs` | 新人每日赠送（注册起 10 天，当日有效，惰性过期清理） |
-| `auth.rs` / `mail.rs` | Bearer 认证（API Key）+ argon2；SMTP 验证码（重试 2 次，共 3 次尝试） |
+| `auth.rs` / `mail.rs` | API Key 认证（`Authorization: Bearer` 或 `x-api-key`）+ argon2；SMTP 验证码（重试 2 次，共 3 次尝试） |
 | `db.rs` | SQLite 建表 + 幂等迁移 + seed（models 表启动时同步 config `[[models]]`；测试用户 seed 仅测试） |
 | `dao.rs` | 数据访问层 |
 | `gateway.rs` | 网关三条端点（`/v1/chat/completions`、`/v1/responses`、`/anthropic/v1/messages`）：取 model → 路由选 key → 按 plan 端点定出站协议（跨协议转换交 `protocol.rs` / `sse.rs`）→ 转发上游 → 解析 usage 交 `billing.rs` 计费；模型 / 套餐列表端点亦在此 |
@@ -41,7 +41,7 @@
 
 ```
 客户端 → POST /v1/chat/completions（或 /v1/responses、/anthropic/v1/messages）
-  → auth 校验（Bearer atk_* key → 用户）
+  → auth 校验（Bearer 或 x-api-key 携带 atk_* key → 用户）
   → 余额预检（可用 = gift + permanent，≤0 → 402）
   → 路由选 key（健康优先 → 粘性复用 → 否则随机）
   → 上游请求（解密 key，非流式或 SSE 转发）
