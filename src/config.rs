@@ -548,7 +548,11 @@ impl Config {
     }
 
     /// 校验规则（issue #6：points_per_unit > 0、plan 引用的 provider 必须存在、
-    /// endpoints 至少 1 个、protocol 枚举合法）
+    /// plan 的 type 枚举合法、endpoints 至少 1 个、protocol 枚举合法）
+    ///
+    /// `type` 与 protocol 同属闭集：前端只认 `paygo | token | coding`
+    /// （`planLabel()` 三分支、`showPlanHint()` 只判 `paygo`、其余一律当订阅）
+    /// ⇒ 抄错一个字母的按量计价 plan 会在上架卡片上印成「订阅 Plan」，故在装载时拒收。
     pub fn validate(&self) -> anyhow::Result<()> {
         use anyhow::anyhow;
 
@@ -567,6 +571,16 @@ impl Config {
                     plan.id,
                     plan.provider
                 ));
+            }
+            match plan.type_.as_str() {
+                "paygo" | "token" | "coding" => {}
+                other => {
+                    return Err(anyhow!(
+                        "plan[{}] 非法 type: {}（允许 paygo | token | coding）",
+                        plan.id,
+                        other
+                    ));
+                }
             }
             if plan.endpoints.is_empty() {
                 return Err(anyhow!("plan[{}] endpoints 至少 1 个", plan.id));
@@ -1005,6 +1019,19 @@ mod tests {
         cfg.plans[0].endpoints[0].protocol = "grpc".to_string();
         let err = cfg.validate().unwrap_err().to_string();
         assert!(err.contains("非法 protocol"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_rejects_illegal_plan_type() {
+        let mut cfg = Config::load("config/config.example.toml").unwrap();
+        let id = cfg.plans[0].id.clone();
+        cfg.plans[0].type_ = "payg".to_string();
+        let err = cfg.validate().unwrap_err().to_string();
+        assert!(err.contains("非法 type"), "err: {err}");
+        assert!(
+            err.contains(&id),
+            "错误信息应点出是哪个 plan（id={id}）：{err}"
+        );
     }
 
     // ---- 分档价 / 缓存写入价（rant 2026-10-16T14:08:14 第 1 步：表达能力 + 校验）----
