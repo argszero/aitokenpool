@@ -548,7 +548,8 @@ impl Config {
     }
 
     /// 校验规则（issue #6：points_per_unit > 0、plan 引用的 provider 必须存在、
-    /// plan 的 type 枚举合法、endpoints 至少 1 个、protocol 枚举合法）
+    /// plan 的 type 枚举合法、endpoints 至少 1 个、protocol 枚举合法、
+    /// plan 的 id 唯一）
     ///
     /// `type` 与 protocol 同属闭集：前端只认 `paygo | token | coding`
     /// （`planLabel()` 三分支、`showPlanHint()` 只判 `paygo`、其余一律当订阅）
@@ -595,6 +596,18 @@ impl Config {
                         ));
                     }
                 }
+            }
+        }
+        // plan 的 id 是 `/api/plans` 的字段，也是 `resolve_endpoint` / `planById` 的查找键，
+        // 而这些读者一律取第一个命中 ⇒ 重复的 id 会让后一块静默不可达（复制一块 `[[plans]]`
+        // 想再挂一个 endpoint、忘了改 id 是最常见的触发：请求仍打旧 endpoint，没有报错也没有日志）。
+        let mut plan_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for plan in &self.plans {
+            if !plan_ids.insert(plan.id.as_str()) {
+                return Err(anyhow!(
+                    "plan[{}] 的 id 重复（每个 plan 的 id 必须唯一）",
+                    plan.id
+                ));
             }
         }
         // 分档价与缓存写入价的校验（rant 2026-10-16T14:08:14）。档位按
@@ -1031,6 +1044,24 @@ mod tests {
         assert!(
             err.contains(&id),
             "错误信息应点出是哪个 plan（id={id}）：{err}"
+        );
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_plan_id() {
+        // 运营者复制一块 [[plans]] 想给同一 plan 再加一个 endpoint、忘了改 id：
+        // 每个按 id 查找的读者都取第一个命中，于是后一块静默不可达
+        //（请求仍打旧 endpoint，模型下拉与路由也走第一块），故在装载时拒收。
+        let mut cfg = Config::load("config/config.example.toml").unwrap();
+        let dup = cfg.plans[0].id.clone();
+        let mut copy = cfg.plans[0].clone();
+        copy.endpoints[0].base_url = "https://dup.example.invalid".to_string();
+        cfg.plans.push(copy);
+        let err = cfg.validate().unwrap_err().to_string();
+        assert!(err.contains("重复"), "err: {err}");
+        assert!(
+            err.contains(&dup),
+            "错误信息应点出重复的 id（id={dup}）：{err}"
         );
     }
 
