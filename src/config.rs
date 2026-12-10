@@ -110,7 +110,7 @@ pub struct Log {
     /// 相对数据目录的日志目录（默认 "logs"）
     #[serde(default = "default_log_dir")]
     pub dir: String,
-    /// trace | debug | info | warn | error（默认 info）
+    /// trace | debug | info | warn | error | off（默认 info）
     #[serde(default = "default_log_level")]
     pub level: String,
     /// 滚动文件命名（含 {} 占位符，如 "aitokenpool.{}.log"）

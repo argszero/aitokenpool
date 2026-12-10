@@ -43,7 +43,7 @@ public_url = "https://gateway.example.com"
 # ============================================================
 [log]
 dir = "logs"                        # 相对数据目录
-level = "info"                      # trace | debug | info | warn | error
+level = "info"                      # trace | debug | info | warn | error | off
 file_pattern = "aitokenpool.{}.log" # 滚动文件命名（{} 为序号）
 max_file_size = 10_000_000          # 触发滚动的单文件大小（bytes，10MB）
 max_backups = 7                     # 保留最近 7 个滚动文件（自动删除更旧）
