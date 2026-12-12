@@ -547,9 +547,15 @@ impl Config {
         Ok(cfg)
     }
 
-    /// 校验规则（issue #6：points_per_unit > 0、plan 引用的 provider 必须存在、
-    /// plan 的 type 枚举合法、endpoints 至少 1 个、protocol 枚举合法、
-    /// plan 的 id 唯一）
+    /// 校验规则 —— 装载时不成立即拒收，分两组：
+    ///
+    /// 声明面（issue #6）：`points_per_unit` > 0、providers 非空、
+    /// plan 引用的 provider 必须存在、plan 的 type 枚举合法、
+    /// endpoints 至少 1 个、protocol 枚举合法、plan 的 id 唯一。
+    ///
+    /// 模型价（rant 2026-10-16T14:08:14）：`cache_write_input_per_m` 不能为负、
+    /// 分档 `from_tokens` 必须 > 0、分档 `from_tokens` 必须严格递增、
+    /// 分档的三项价都不能为负。
     ///
     /// `type` 与 protocol 同属闭集：前端只认 `paygo | token | coding`
     /// （`planLabel()` 三分支、`showPlanHint()` 只判 `paygo`、其余一律当订阅）
