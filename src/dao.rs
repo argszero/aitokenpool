@@ -604,6 +604,31 @@ pub fn clear_verification(conn: &Connection, email: &str) -> Result<()> {
     Ok(())
 }
 
+/// 全部**在用**的上游 key（`status='on'`）—— 反向通道凭据校验的取数口。
+///
+/// 通道客户端用的是 operator 上架模型时填的那把密钥，也就是某条 `keys.encrypted_key`
+/// 的明文。校验必须逐行解密比对，所以这里只负责取行，解密仍走 `gateway::decrypt_key`
+/// （全仓唯一一处解密逻辑）。
+pub fn all_live_keys(conn: &Connection) -> Result<Vec<KeyRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, provider, plan, owner_id, encrypted_key FROM keys WHERE status = 'on'",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(KeyRow {
+            id: r.get(0)?,
+            provider: r.get(1)?,
+            plan: r.get(2)?,
+            owner_id: r.get(3)?,
+            encrypted_key: r.get(4)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

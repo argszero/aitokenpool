@@ -844,6 +844,8 @@
 
     /* ---- 后端错误映射（en 下显示英文；zh 下原样） ---- */
     "err.noAvailableKey": "该模型暂无可用 key",
+    "err.channelOffline": "通道离线：模型端未连接",
+    "err.channelBusy": "通道繁忙：模型端正在处理其他请求",
     "err.insufficient": "点数余额不足",
     "err.adminRequired": "需要管理员权限",
     "err.opsRequired": "需要运营者权限",
@@ -1712,6 +1714,8 @@
     "theme.dark": "Dark",
 
     "err.noAvailableKey": "No available key for this model",
+    "err.channelOffline": "Channel offline: the model host is not connected",
+    "err.channelBusy": "Channel busy: the model host is handling other requests",
     "err.insufficient": "Insufficient points balance",
     "err.adminRequired": "Administrator permission required",
     "err.opsRequired": "Operator permission required",
@@ -1782,6 +1786,8 @@
     ["已有待审批的加额申请，请等待管理员处理", "err.raisePending"],
     ["网络不可用，请检查后端服务是否启动", "err.network"],
     ["该模型暂无可用 key", "err.noAvailableKey"],
+    ["通道离线", "err.channelOffline"],
+    ["通道繁忙", "err.channelBusy"],
     ["API Key 不存在", "err.keyNotFound"],
     ["验证码发送失败，请重试", "err.codeSendFail"],
     ["验证码不存在或已过期", "err.codeExpired"],

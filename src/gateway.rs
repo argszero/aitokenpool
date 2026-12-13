@@ -33,7 +33,7 @@ use crate::dao;
 use crate::routes::{internal, ApiErr, AppState, AuthUser};
 
 /// 网关错误（OpenAI 兼容格式：{"error":{"message":...}}）
-fn err_json(status: StatusCode, msg: &str) -> ApiErr {
+pub(crate) fn err_json(status: StatusCode, msg: &str) -> ApiErr {
     (
         status,
         Json(serde_json::json!({ "error": { "message": msg } })),
@@ -147,16 +147,25 @@ fn parse_usage(body: &[u8], protocol: &str) -> (f64, f64, f64, f64) {
     }
 }
 
-/// 按 plan + 出站协议解析上游完整 URL（P3-A：新增 responses → {base}/responses）
+/// 出站端点相对上游 base 的路径后缀。
+///
+/// HTTP 转发与反向通道共用这一个映射：通道客户端拿到的 `path` 就是它 —— 客户端只需要
+/// 把它拼到自己的 base_url 后面，不必知道协议与路径的对应关系。
+fn endpoint_path(protocol: &str) -> &'static str {
+    match protocol {
+        "anthropic" => "/v1/messages",
+        "responses" => "/responses",
+        _ => "/chat/completions",
+    }
+}
+
+/// 按 plan + 出站协议解析上游完整 URL（P3-A：新增 responses → {base}/responses；
+/// 反向通道：base_url 以 `channel://` 开头时，这个 url 只用来判定「这是通道」）
 fn resolve_endpoint(cfg: &Config, plan_id: &str, protocol: &str) -> Option<String> {
     let plan = cfg.plans.iter().find(|p| p.id == plan_id)?;
     let ep = plan.endpoints.iter().find(|e| e.protocol == protocol)?;
     let base = ep.base_url.trim_end_matches('/');
-    Some(match protocol {
-        "anthropic" => format!("{base}/v1/messages"),
-        "responses" => format!("{base}/responses"),
-        _ => format!("{base}/chat/completions"),
-    })
+    Some(format!("{base}{}", endpoint_path(protocol)))
 }
 
 /// 按入站协议 + plan 可用端点定出站协议（P3-A）：
@@ -177,14 +186,36 @@ fn passthrough(status: StatusCode, body: Vec<u8>) -> Response {
         .expect("build passthrough response")
 }
 
-/// 解密上游 key（P0-C：keys.encrypted_key 为 v1: 密文，转发前解密）
-fn decrypt_key(st: &AppState, key: &dao::KeyRow) -> Option<String> {
+/// 解密上游 key（P0-C：keys.encrypted_key 为 v1: 密文，转发前解密）。
+///
+/// `pub(crate)`：反向通道的凭据校验也走它（通道客户端用的是同一把 key 的明文），
+/// 全仓只有这一处解密逻辑。
+pub(crate) fn decrypt_key(st: &AppState, key: &dao::KeyRow) -> Option<String> {
     match st.crypto.decrypt(&key.encrypted_key) {
         Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
         Err(e) => {
             log::error!("解密上游 key 失败 key_id={}: {e}", key.id);
             None
         }
+    }
+}
+
+/// 出站请求头（anthropic 用 x-api-key，openai/responses 用 Bearer）。
+///
+/// HTTP 直连与反向通道**共用**它：通道客户端收到的 `headers` 必须就是网关本来会发往
+/// 上游的那几个头，否则客户端得自己知道 key 该放哪、协议版本该写什么。
+fn outbound_headers(outbound: &str, plain_key: &str) -> Vec<(String, String)> {
+    if outbound == "anthropic" {
+        vec![
+            ("x-api-key".to_string(), plain_key.to_string()),
+            ("content-type".to_string(), "application/json".to_string()),
+            ("anthropic-version".to_string(), "2023-06-01".to_string()),
+        ]
+    } else {
+        vec![
+            ("authorization".to_string(), format!("Bearer {plain_key}")),
+            ("content-type".to_string(), "application/json".to_string()),
+        ]
     }
 }
 
@@ -402,43 +433,58 @@ async fn forward(
             body.clone()
         };
 
-        // 转发上游（anthropic 用 x-api-key，openai/responses 用 Bearer）
-        let resp = if outbound == "anthropic" {
-            st.http
-                .post(&url)
-                .header("x-api-key", &plain_key)
-                .header("content-type", "application/json")
-                .header("anthropic-version", "2023-06-01")
-                .body(up_body)
-                .send()
-                .await
+        // 转发上游：`channel://` 端点走反向通道，其余直连 HTTP。
+        // 两条路径在 `Upstream` 处合流 —— 后面的成功/失败分流与结算一字不动。
+        let upstream = if crate::channel::is_channel_url(&url) {
+            match crate::channel::dispatch(
+                st,
+                &plain_key,
+                outbound,
+                endpoint_path(outbound),
+                outbound_headers(outbound, &plain_key),
+                up_body,
+                false,
+            )
+            .await
+            {
+                Ok(r) => Upstream::Chan(r),
+                // 没有客户端挂着 ≠ 这把 key 坏了（客户端重启时两个通道同时消失）：
+                // 不 mark_unhealthy，直接把原因交给调用方
+                Err(crate::channel::ChanError::Offline) => {
+                    return Err(err_json(StatusCode::SERVICE_UNAVAILABLE, "通道离线"))
+                }
+                Err(crate::channel::ChanError::Busy) => {
+                    return Err(err_json(StatusCode::SERVICE_UNAVAILABLE, "通道繁忙"))
+                }
+                // 客户端接了活却没回音 ⇒ 与网络错误同判：这把 key 暂时不可用
+                Err(crate::channel::ChanError::Transport) => {
+                    st.router.mark_unhealthy(key_id);
+                    continue;
+                }
+            }
         } else {
-            st.http
-                .post(&url)
-                .header("authorization", format!("Bearer {plain_key}"))
-                .header("content-type", "application/json")
-                .body(up_body)
-                .send()
-                .await
-        };
-
-        let resp = match resp {
-            Ok(r) => r,
-            // 网络错误 → key 非健康，静默切换
-            Err(_) => {
-                st.router.mark_unhealthy(key_id);
-                continue;
+            let mut req = st.http.post(&url);
+            for (k, v) in outbound_headers(outbound, &plain_key) {
+                req = req.header(k, v);
+            }
+            match req.body(up_body).send().await {
+                Ok(r) => Upstream::Http(r),
+                // 网络错误 → key 非健康，静默切换
+                Err(_) => {
+                    st.router.mark_unhealthy(key_id);
+                    continue;
+                }
             }
         };
-        let status = resp.status();
+        let status = upstream.status();
         // 响应体读取失败**不得**折叠成空 body：状态行只说明响应头，不说明 body 到达。
         // 2xx + 空 body 会以 `200 OK` + `application/json` 交给客户端（不是任何客户端能
         // 解析的成功），且 parse_usage 得到 (0,0,0) ⇒ settle_usage 提前返回，该次调用
         // 从账本与运营计数（month_calls = COUNT(*) FROM usage_records）中同时消失 —— 而
         // 上游已真实消耗 token。缺数据 != 数据为 0（rant 2026-08-23T14:05:02 同款口径）。
         // 非 2xx 沿用原分流（401/403/429/5xx 换 key、其它 4xx 透传），仍按空体处理。
-        let bytes = match resp.bytes().await {
-            Ok(b) => b.to_vec(),
+        let bytes = match upstream.into_bytes().await {
+            Ok(b) => b,
             Err(e) => {
                 log::error!(
                     "上游响应体读取失败 key_id={} status={}: {e}",
@@ -498,10 +544,54 @@ async fn forward(
     ))
 }
 
-/// SSE 响应流（P3-B：透传或协议转换后的字节流）
-type SseStream = std::pin::Pin<
+/// SSE 响应流（P3-B：透传或协议转换后的字节流；反向通道也用它）
+pub(crate) type SseStream = std::pin::Pin<
     Box<dyn futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>> + Send>,
 >;
+
+/// 上游响应的来源：直连 HTTP，或反向通道（`channel://` 端点）。
+///
+/// 两个转发函数只需要「状态行」与「响应体」两件事，所以这里只提供那两个能力 ——
+/// 通道因此与 HTTP 上游合流到同一条成功/失败分流、usage 解析与结算代码。
+enum Upstream {
+    Http(reqwest::Response),
+    Chan(crate::channel::ChannelResponse),
+}
+
+impl Upstream {
+    fn status(&self) -> StatusCode {
+        match self {
+            Upstream::Http(r) => r.status(),
+            Upstream::Chan(c) => c.status(),
+        }
+    }
+
+    /// 整段响应体（非流式）。错误是给人看的描述，记不记日志、回什么状态由调用方定。
+    async fn into_bytes(self) -> Result<Vec<u8>, String> {
+        match self {
+            Upstream::Http(r) => r
+                .bytes()
+                .await
+                .map(|b| b.to_vec())
+                .map_err(|e| e.to_string()),
+            Upstream::Chan(c) => c
+                .into_bytes()
+                .await
+                .map_err(|_| "通道响应中断或超时".to_string()),
+        }
+    }
+
+    /// 响应体的字节流（流式）。两种来源在这里被抹平成同一条 `SseStream`。
+    fn into_stream(self) -> SseStream {
+        match self {
+            Upstream::Http(r) => Box::pin(
+                r.bytes_stream()
+                    .map(|item| item.map_err(std::io::Error::other)),
+            ),
+            Upstream::Chan(c) => c.into_stream(),
+        }
+    }
+}
 
 /// 出站流式请求体：为 openai_chat 上游主动打开 usage 上报（否则该协议下流内
 /// 根本没有 usage，见 `UsageCapture` 注释），同协议透传与跨协议转换两条路径共用。
@@ -630,33 +720,45 @@ async fn forward_stream(
             with_include_usage(&body, outbound)
         };
 
-        let resp = if outbound == "anthropic" {
-            st.http_stream
-                .post(&url)
-                .header("x-api-key", &plain_key)
-                .header("content-type", "application/json")
-                .header("anthropic-version", "2023-06-01")
-                .body(up_body)
-                .send()
-                .await
+        // 上游：HTTP 直连或反向通道（与 `forward` 同一套分支口径）
+        let upstream = if crate::channel::is_channel_url(&url) {
+            match crate::channel::dispatch(
+                st,
+                &plain_key,
+                outbound,
+                endpoint_path(outbound),
+                outbound_headers(outbound, &plain_key),
+                up_body,
+                true,
+            )
+            .await
+            {
+                Ok(r) => Upstream::Chan(r),
+                Err(crate::channel::ChanError::Offline) => {
+                    return Err(err_json(StatusCode::SERVICE_UNAVAILABLE, "通道离线"))
+                }
+                Err(crate::channel::ChanError::Busy) => {
+                    return Err(err_json(StatusCode::SERVICE_UNAVAILABLE, "通道繁忙"))
+                }
+                Err(crate::channel::ChanError::Transport) => {
+                    st.router.mark_unhealthy(key_id);
+                    continue;
+                }
+            }
         } else {
-            st.http_stream
-                .post(&url)
-                .header("authorization", format!("Bearer {plain_key}"))
-                .header("content-type", "application/json")
-                .body(up_body)
-                .send()
-                .await
-        };
-
-        let resp = match resp {
-            Ok(r) => r,
-            Err(_) => {
-                st.router.mark_unhealthy(key_id);
-                continue;
+            let mut req = st.http_stream.post(&url);
+            for (k, v) in outbound_headers(outbound, &plain_key) {
+                req = req.header(k, v);
+            }
+            match req.body(up_body).send().await {
+                Ok(r) => Upstream::Http(r),
+                Err(_) => {
+                    st.router.mark_unhealthy(key_id);
+                    continue;
+                }
             }
         };
-        let status = resp.status();
+        let status = upstream.status();
         if !status.is_success() {
             // 连接阶段失败 → 与 P0-B 相同的故障转移判定
             if status == StatusCode::UNAUTHORIZED
@@ -668,7 +770,7 @@ async fn forward_stream(
                 continue;
             }
             // 其它 4xx → 用户请求错误，读 body 透传
-            let bytes = resp.bytes().await.unwrap_or_default().to_vec();
+            let bytes = upstream.into_bytes().await.unwrap_or_default();
             return Ok(passthrough(status, bytes));
         }
 
@@ -679,6 +781,9 @@ async fn forward_stream(
         let protocol = protocol.to_string();
         let outbound = outbound.to_string();
 
+        // 上游响应体统一成字节流：HTTP 直连与反向通道在这里合流
+        let raw = upstream.into_stream();
+
         let (fwd, finalize): (SseStream, SseStream) = if needs_transform {
             // P3-B：responses 上游 → anthropic 客户端暂未实现，明确报错
             if outbound == "responses" && protocol == "anthropic" {
@@ -688,9 +793,6 @@ async fn forward_stream(
                 ));
             }
             let usage_slot = crate::sse::usage_slot();
-            let raw = resp
-                .bytes_stream()
-                .map(|item| item.map_err(std::io::Error::other));
             let converted: SseStream = match (outbound.as_str(), protocol.as_str()) {
                 ("openai_chat", "anthropic") => {
                     Box::pin(crate::sse::openai_sse_to_anthropic(raw, usage_slot.clone()))
@@ -740,13 +842,13 @@ async fn forward_stream(
             // 同协议透传：usage 捕获 + 流尾入账
             let capture = std::sync::Arc::new(std::sync::Mutex::new(UsageCapture::new(&protocol)));
             let cap_fwd = std::sync::Arc::clone(&capture);
-            let fwd = resp.bytes_stream().map(move |item| {
+            let fwd = raw.map(move |item| {
                 if let Ok(bytes) = &item {
                     if let Ok(mut cap) = cap_fwd.lock() {
                         cap.push(bytes);
                     }
                 }
-                item.map_err(|e| -> std::io::Error { std::io::Error::other(e) })
+                item
             });
             let finalize = futures_util::stream::once(async move {
                 let (input, cached, output, cache_write, seen) = {

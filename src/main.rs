@@ -12,6 +12,8 @@
 
 mod auth;
 mod billing;
+// 反向通道（channel:// 上游）：长轮询取活 + 分块回传，网关侧注册表与端点。
+mod channel;
 mod config;
 mod crypto;
 mod dao;
