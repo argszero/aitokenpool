@@ -35,6 +35,7 @@
 | `db.rs` | SQLite 建表 + 幂等迁移 + seed（models 表启动时同步 config `[[models]]`；测试用户 seed 仅测试） |
 | `dao.rs` | 数据访问层 |
 | `gateway.rs` | 网关三条端点（`/v1/chat/completions`、`/v1/responses`、`/anthropic/v1/messages`）：取 model → 路由选 key → 按 plan 端点定出站协议（跨协议转换交 `protocol.rs` / `sse.rs`）→ 转发上游 → 解析 usage 交 `billing.rs` 计费；模型 / 套餐列表端点亦在此 |
+| `channel.rs` | 反向通道（`channel://` 上游）：内网客户端长轮询取活 + 分块回传响应；网关侧按凭据分桶的等待队列 / 在飞作业表 + 全通道并发闸 |
 | `routes/` | 认证 / 钱包 / 交易 / 仪表盘 / 共享 / 管理 / 运营者 API |
 
 ## 4. 数据流（一次调用）
@@ -47,6 +48,29 @@
   → 上游请求（解密 key，非流式或 SSE 转发）
   → 成功后 settle：扣消费者 → 加分享者 90% → 写 transactions + usage_records + keys.used
 ```
+
+### 反向通道（`channel://` 上游）
+
+有些模型跑在内网的一台机器上、没有公网地址，而部署环境的 Docker 配置不能改（不能加
+`extra_hosts`、不能映射端口、不能用 host 网络）⇒ 网关无法主动连它。做法是把方向反过来：
+内网那台机器上的客户端进程**向外拨号并挂住**，网关把请求顺着这条连接递回去。
+
+- **怎么选中**：plan 端点的 `base_url` 以 `channel://` 开头。这不是新的 `protocol` 值 ——
+  出站协议仍只有 openai_chat / anthropic / responses，通道只换传输方式。
+- **形状**：客户端 `GET /api/channel/next?wait=<秒>` 长轮询取活（拿到作业，或等满返回
+  204）；响应按块 `POST /api/channel/reply/:job_id/{head,chunk,end}` 回传。`head` 可选，
+  不发就按 200 处理。
+- **为什么不是一条流式长连接**：仓库里没有入口代理（nginx 等）的配置，它们的缓冲策略与
+  空闲读超时都是未知量；现有 SSE 转发能活着靠的是 `x-accel-buffering: no`，而反向长连接
+  还多一个未知数 —— 代理会盯着上行方向的空闲时间，客户端在整段生成期间一个字节都不发。
+  长轮询与分块 POST 都是独立完成的短请求，对代理的缓冲与超时免疫。
+- **凭据**：客户端用的是 operator 上架该模型时填的那把密钥（某条 `keys.encrypted_key`
+  的明文，`status='on'`），不是用户 API Key，故通道端点不复用 `AuthUser`。
+- **并发**：所有通道共用一个 2 许可的信号量 —— 两个部署环境指向的是同一台物理模型机。
+  拿不到许可的作业立刻 503「通道繁忙」；没有客户端挂着时立刻 503「通道离线」（不等超时，
+  客户端一重启运维当场就能看到）。
+- **语义不变**：响应到手之后的一切（成功/失败分流、usage 解析、计量入账）与 HTTP 上游
+  走同一条代码。
 
 ## 5. 数据库（实表）
 
@@ -84,6 +108,7 @@
 - `GET /api/me` — 当前用户
 - `POST/GET /api/api-keys` + `PATCH/DELETE /api/api-keys/:id` — 分发 key 生成 / 列表 / 改名与启停（PATCH 的 `status: active|paused`）/ 撤销（软删，不可逆）
 - `GET /api/models` — 模型列表（含可用 key 与价格）
+- `GET /api/channel/next` + `POST /api/channel/reply/:job_id/{head,chunk,end}` — 反向通道（客户端长轮询取活 / 分块回传响应；凭据为在用上游 key 的明文）
 - `POST /v1/chat/completions` / `/v1/responses` / `/anthropic/v1/messages` — 网关（非流式 + SSE）
 - `GET /api/wallet` / `/api/transactions` / `/api/dashboard` — 钱包 / 交易（summary + 按 api-key 的 by_key + 明细）/ 仪表盘
 - `POST/GET /api/sharings` + `PATCH /api/sharings/:id` — key 上架 / 列表 / 编辑（PATCH 部分更新：暂停 · 恢复 · 下线，以及上架时的全部设置）

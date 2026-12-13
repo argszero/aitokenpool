@@ -28,6 +28,7 @@ use axum::{Json, Router};
 use rusqlite::Connection;
 use serde::Deserialize;
 
+use crate::channel;
 use crate::config::Config;
 use crate::crypto::Crypto;
 use crate::dao;
@@ -109,6 +110,8 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// 流式出站客户端（无总时限，只有连接 + 逐次读取时限）：`gateway::forward_stream` 使用。
     pub http_stream: reqwest::Client,
+    /// 反向通道注册表：`channel://` 端点的长轮询等待者、在飞作业与全通道并发闸。
+    pub channel: Arc<channel::ChannelHub>,
     pub crypto: Crypto,
     /// 进程启动时刻（单调时钟）：`/api/ops/runtime` 用它算运行时长。
     /// 取 `Instant` 而非墙上时间——运行时长不怕系统时钟被调整。
@@ -127,6 +130,7 @@ impl AppState {
             router: Arc::new(RouterState::new()),
             http: upstream_client(UPSTREAM_TIMEOUT),
             http_stream: upstream_stream_client(UPSTREAM_TIMEOUT),
+            channel: Arc::new(channel::ChannelHub::new()),
             crypto,
             started_at: std::time::Instant::now(),
             github_api: github_oauth::GithubEndpoints::default(),
@@ -199,7 +203,7 @@ impl FromRequestParts<AppState> for AuthUser {
 ///
 /// 回退只在「`Authorization` 缺失、或存在但不是 `Bearer` 形态」时发生 —— 一个写得不对的
 /// Bearer 不会被另一个头悄悄救回来，否则「凭据错」与「凭据没带」在排障时又混成一种。
-fn presented_key(parts: &Parts) -> Option<&str> {
+pub(crate) fn presented_key(parts: &Parts) -> Option<&str> {
     let bearer = parts
         .headers
         .get(axum::http::header::AUTHORIZATION)
@@ -719,6 +723,19 @@ pub fn router() -> Router<AppState> {
             "/v1/responses",
             post(gateway::responses).layer(DefaultBodyLimit::max(GATEWAY_BODY_LIMIT)),
         )
+        // 反向通道（`channel://` 上游）：客户端长轮询取活，再分块回传响应。
+        // 凭据是某条在用上游 key 的明文，不是用户 API Key ⇒ 不走 AuthUser。
+        .route("/api/channel/next", get(channel::next))
+        .route("/api/channel/reply/:job_id/head", post(channel::reply_head))
+        // 分块路由**刻意不挂** `DefaultBodyLimit::max(GATEWAY_BODY_LIMIT)`：那一层量的是
+        // 用户那三个大请求体路由（见 `body_limit_gate`），而通道分块的协议上限是每批
+        // ≤256 KiB —— 挂在 277 MiB 上等于不设防。这里用 axum 的默认值（2 MiB）作后盾：
+        // 协议内的分块永远碰不到它，碰到了就说明客户端写坏了。
+        .route(
+            "/api/channel/reply/:job_id/chunk",
+            post(channel::reply_chunk),
+        )
+        .route("/api/channel/reply/:job_id/end", post(channel::reply_end))
         .route("/v1/models", get(gateway::v1_models))
         .route("/models", get(gateway::v1_models))
         .route("/api/models", get(gateway::models))
