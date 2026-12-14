@@ -602,6 +602,41 @@ impl Config {
                         ));
                     }
                 }
+                // `base_url` 是网关分流的唯一依据：`channel::is_channel_url` 认的走反向通道，
+                // 其余按 HTTP 直连 —— 网关只有这两支。`protocol` 早就是闭集，唯独它没人看 ⇒
+                // 写错的 scheme 在装载期静默通过，到有请求时才作为「HTTP 直连」失败：没有
+                // 一次性提示，只有每个请求各自超时。
+                let parsed = reqwest::Url::parse(&ep.base_url).map_err(|e| {
+                    anyhow!(
+                        "plan[{}] 的 endpoint base_url 不是合法 URL: {}（{}）—— 只支持 https:// | http:// | channel://",
+                        plan.id,
+                        ep.base_url,
+                        e
+                    )
+                })?;
+                match parsed.scheme() {
+                    "http" | "https" => {}
+                    "channel" => {
+                        // 真源是 `channel::is_channel_url`（大小写敏感的前缀比对），而 URL
+                        // 规范化的第一步就把 scheme 折成小写 ⇒ `Channel://x` 解析出来的 scheme
+                        // 正是 `channel`，心里想的形态成立、分流却不认它。校验必须与分流用
+                        // 同一个判据，否则「校验通过、分流不认」这种组合又会漏过去。
+                        if !crate::channel::is_channel_url(&ep.base_url) {
+                            return Err(anyhow!(
+                                "plan[{}] 的通道端点 base_url 必须以小写 channel:// 开头: {}（网关按前缀判定通道，大小写不同会被当成 HTTP 地址直连）",
+                                plan.id,
+                                ep.base_url
+                            ));
+                        }
+                    }
+                    other => {
+                        return Err(anyhow!(
+                            "plan[{}] 的 endpoint base_url 用了网关不认识的 scheme: {}（只支持 http | https | channel）",
+                            plan.id,
+                            other
+                        ));
+                    }
+                }
             }
         }
         // plan 的 id 是 `/api/plans` 的字段，也是 `resolve_endpoint` / `planById` 的查找键，
@@ -1069,6 +1104,55 @@ mod tests {
             err.contains(&dup),
             "错误信息应点出重复的 id（id={dup}）：{err}"
         );
+    }
+
+    // ---- endpoint 的 base_url：网关分流的唯一依据 ----
+
+    /// 把 example 目录第 0 个 plan 的第 0 个 endpoint 的 base_url 换掉，交给 `validate()`。
+    fn validate_with_first_base_url(url: &str) -> (String, anyhow::Result<()>) {
+        let mut cfg = Config::load("config/config.example.toml").unwrap();
+        let plan_id = cfg.plans[0].id.clone();
+        cfg.plans[0].endpoints[0].base_url = url.to_string();
+        (plan_id, cfg.validate())
+    }
+
+    #[test]
+    fn validate_rejects_base_url_with_unknown_scheme() {
+        // 网关按 `is_channel_url` 只有两条分支：反向通道，或 HTTP 直连。`htps://` 这种
+        // 拼错的 scheme 在装载期静默通过 ⇒ 到有请求时才作为 HTTP 直连失败，没有一次性
+        // 提示，只有每个请求各自超时（`protocol` 早已是闭集，`base_url` 却没人看）。
+        let (plan_id, r) = validate_with_first_base_url("htps://api.deepseek.com");
+        let err = r.unwrap_err().to_string();
+        assert!(err.contains("scheme"), "err: {err}");
+        assert!(
+            err.contains(&plan_id),
+            "错误信息应点出是哪个 plan（id={plan_id}）：{err}"
+        );
+    }
+
+    #[test]
+    fn validate_rejects_channel_base_url_in_the_wrong_case() {
+        // URL 规范化的第一步就把 scheme 折成小写 ⇒ `Channel://x` 解析出来的 scheme 正是
+        // `channel`，心里想的形态成立；而 `is_channel_url` 的前缀比对大小写敏感 ⇒ 它被当成
+        // HTTP 地址去直连。两个判据不一致的地方，就是这条错写法藏身的地方。
+        let (_, r) = validate_with_first_base_url("Channel://omlx");
+        let err = r.unwrap_err().to_string();
+        assert!(err.contains("channel://"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_rejects_base_url_that_is_not_a_url() {
+        let (_, r) = validate_with_first_base_url("api.deepseek.com");
+        let err = r.unwrap_err().to_string();
+        assert!(err.contains("base_url"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_accepts_a_channel_base_url() {
+        // 阳性对照：新增的这条校验不能把通道端点一并拒掉 —— 否则「补了校验」与
+        // 「通道不可用」在测试里同形（前者正确，后者是回归）。
+        let (_, r) = validate_with_first_base_url("channel://omlx");
+        r.unwrap();
     }
 
     // ---- 分档价 / 缓存写入价（rant 2026-10-16T14:08:14 第 1 步：表达能力 + 校验）----
