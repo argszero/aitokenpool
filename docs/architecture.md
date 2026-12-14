@@ -57,6 +57,9 @@
 
 - **怎么选中**：plan 端点的 `base_url` 以 `channel://` 开头。这不是新的 `protocol` 值 ——
   出站协议仍只有 openai_chat / anthropic / responses，通道只换传输方式。
+- **`channel://` 后面那段名字只是标签**：网关按客户端携带的上游 key 认通道（`ChannelHub`
+  按凭据分桶），名字不参与选路，也不做连通性检查 —— 写成什么都一样。装载时会校验
+  `base_url` 的形态（只认 `https://` / `http://` / 小写 `channel://`），但名字本身没有读者。
 - **形状**：客户端 `GET /api/channel/next?wait=<秒>` 长轮询取活（拿到作业，或等满返回
   204）；响应按块 `POST /api/channel/reply/:job_id/{head,chunk,end}` 回传。`head` 可选，
   不发就按 200 处理。
