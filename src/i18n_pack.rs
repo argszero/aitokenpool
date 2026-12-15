@@ -78,7 +78,7 @@ const ERR_MAP_END: &str = "\n  ];";
 /// 这两个数把「提取器静默失真」与「后端/词表真的变了」区分开：语料被判空时，
 /// 「每条中文都在词表里」会**恒真**——这正是 C2106 坑 245（提取器返回空字典 ⇒
 /// 「0 处漂移」的假绿）。
-const ERR_MAP_ENTRY_COUNT: usize = 56;
+const ERR_MAP_ENTRY_COUNT: usize = 55;
 const BACKEND_ERROR_CJK_COUNT: usize = 52;
 
 /// 语言包区段的起止标记。
@@ -112,8 +112,8 @@ const EN_END: &str = "\n  };";
 ///
 /// ⚠️ `T_LITERAL_COUNT` 是 `T("…")` **调用点**总数，不是键数，也不是去重后的键数 ——
 /// 三个集合各不相同（坑 99）；说「这个数不该变」之前先确认它在数哪个集合。
-const ZH_KEY_COUNT: usize = 850;
-const EN_KEY_COUNT: usize = 850;
+const ZH_KEY_COUNT: usize = 849;
+const EN_KEY_COUNT: usize = 849;
 const STATIC_ATTR_COUNT: usize = 357;
 const STATIC_ATTR_DISTINCT: usize = 328;
 const T_LITERAL_COUNT: usize = 599;
@@ -1274,6 +1274,28 @@ const UNREACHABLE_PACK_KEYS: &[(&str, &str)] = &[
     ("settings.prefs.lang.zh", "neutral-literal"),
     ("admin.emp.dept.ok.unassigned", "weak-should-wire"),
     ("admin.usage.unit.points", "host-decision"),
+];
+
+/// `ERR_MAP` 里**今天没有任何后端文案命中**、但仍留在表上的历史条目。
+///
+/// 这是 `unworded_messages`（后端文案 → 词表）的**反方向**：`mapErr` 只翻译 `ERR_MAP`
+/// 登记过的中文，它的输入只有后端 `error` 字段 ⇒ 后端删掉一条文案而词表没跟着删时，
+/// 这条条目与它的 `err.*` 键就一起变成走不到的孤儿 —— 界面不报错，`cargo test` 也全绿。
+/// （`every_pack_key_reaches_a_consumer` 把 `ERR_MAP` 段本身算作语言包键的消费者，
+/// 所以「词表条目 + 键」这一对互相作证，两道门禁都看不见。）
+///
+/// ⚠️ 同 `UNREACHABLE_PACK_KEYS`：这是**日落清单**，精确相等，不是豁免 ——
+/// - 新增一条命中不了任何后端文案的条目 ⇒ **红**；
+/// - 从清单删一条而它仍命不中 ⇒ **红**；
+/// - 清单里的某条**重新**被后端文案命中 ⇒ **红**（要接回来，必须同时把它移出清单）。
+const LEGACY_ERR_MAP_ROWS: &[(&str, &str)] = &[
+    ("网络不可用，请检查后端服务是否启动", "err.network"),
+    ("key 不存在", "err.keyNotFound"),
+    ("服务器内部错误", "err.serverError"),
+    ("需要登录", "err.authRequired"),
+    ("内部错误", "err.serverError"),
+    ("未登录", "err.authRequired"),
+    ("已失效", "err.keyNotFound"),
 ];
 
 /// `ui/js/i18n.js` 语言包区段**之外**的两段代码：前段（`ERR_MAP` 词表等）与后段（运行期代码）。
@@ -2462,6 +2484,20 @@ mod tests {
             .collect()
     }
 
+    /// 词表里**命中不了任何后端中文错误文案**的条目（反向于 [`unworded_messages`]）。
+    ///
+    /// 匹配规则与 `mapErr` 一致：**子串**（`msg.indexOf(条目原文) !== -1`）。
+    fn unmatched_err_map_rows(
+        table: &[(String, String)],
+        corpus: &[String],
+    ) -> Vec<(String, String)> {
+        table
+            .iter()
+            .filter(|(cn, _)| !corpus.iter().any(|m| m.contains(cn.as_str())))
+            .cloned()
+            .collect()
+    }
+
     /// `mapErr` 的取值规则：命中多条时取**最长**的那条（否则通用短条目会遮蔽具体条目）。
     fn longest_match(msg: &str, table: &[(String, String)]) -> Option<String> {
         let mut best: Option<&str> = None;
@@ -2572,6 +2608,78 @@ mod tests {
             longest_match("name 不能为空且 quota 必须大于 0", &table).as_deref(),
             Some("err.deptNameQuotaRequired"),
             "通用条目 `quota 必须大于 0` 不得遮蔽更具体的那条"
+        );
+    }
+
+    /// 词表反方向：`ERR_MAP` 的每一条中文原文，今天都必须还有一条后端错误文案命中它。
+    ///
+    /// 为什么需要：`every_backend_error_message_reaches_the_wordlist` 只问「后端文案 → 词表」，
+    /// 它管的是 en 界面上漏翻的中文；反方向没人看 —— 后端删掉一条文案时（如 `2e3bc4f`
+    /// 删掉并发闸与它的 503「通道繁忙」），词表条目与它的 `err.*` 键在两包里各留一行：
+    /// `cargo test` 全绿，界面上却再没有消息走得到它。而
+    /// `every_pack_key_reaches_a_consumer` 把 `ERR_MAP` 段算作语言包键的消费者 ⇒
+    /// 「词表条目 + 键」这一对孤儿互相作证，两道门禁都看不见。
+    ///
+    /// ⚠️ 断言是**精确相等**（日落清单口径，同 `UNREACHABLE_PACK_KEYS`）。
+    #[test]
+    fn every_err_map_entry_matches_a_backend_message() {
+        let table = err_map_pairs();
+        let mut corpus: BTreeSet<String> = BTreeSet::new();
+        for (_, src) in BACKEND_ERROR_SOURCES {
+            corpus.extend(backend_error_literals(src));
+        }
+        let cjk: Vec<String> = corpus
+            .iter()
+            .filter(|l| l.chars().any(is_cjk))
+            .cloned()
+            .collect();
+        // 正对照：语料非空，且一条活条目必须被命中（提取器变瞎时，所有条目都会被判未命中）
+        assert!(!cjk.is_empty(), "后端中文错误语料为空 —— 提取器已失真");
+        let unmatched = unmatched_err_map_rows(&table, &cjk);
+        assert!(
+            !unmatched.iter().any(|(_, k)| k == "err.insufficient"),
+            "正对照失败：`点数余额不足` 是活条目却被判未命中 —— 提取器已失真"
+        );
+
+        let declared: BTreeSet<(String, String)> = LEGACY_ERR_MAP_ROWS
+            .iter()
+            .map(|(cn, k)| ((*cn).to_string(), (*k).to_string()))
+            .collect();
+        assert_eq!(
+            declared.len(),
+            LEGACY_ERR_MAP_ROWS.len(),
+            "历史条目清单有重复：声明 {} 条，去重后 {} 条",
+            LEGACY_ERR_MAP_ROWS.len(),
+            declared.len()
+        );
+        let computed: BTreeSet<(String, String)> = unmatched.into_iter().collect();
+        let added: Vec<&(String, String)> = computed.difference(&declared).collect();
+        let stale: Vec<&(String, String)> = declared.difference(&computed).collect();
+        assert!(
+            added.is_empty() && stale.is_empty(),
+            "ERR_MAP 命中漂移：\n  \
+             - 后端已没有任何文案命中的条目（后端删了文案、词表与语言包没跟着删 ⇒ 删掉这条 row 与它的键（中英两包各一行），并按 packs() 的报数更新常量；若是新登记的，先核对拼写）：{added:?}\n  \
+             - 清单里已重新被命中 / 已不存在的条目（要接回来必须同时移出清单）：{stale:?}"
+        );
+    }
+
+    /// 阴性对照：反方向检查器必须真的会失败（空语料上不得恒绿）。
+    #[test]
+    fn err_map_reverse_checker_detects_injected_defects() {
+        let table = vec![
+            ("通道繁忙".to_string(), "err.channelBusy".to_string()),
+            ("部门「".to_string(), "err.deptExists".to_string()),
+        ];
+        let corpus = vec!["部门「研发中心」已存在".to_string()];
+        assert_eq!(
+            unmatched_err_map_rows(&table, &corpus),
+            vec![("通道繁忙".to_string(), "err.channelBusy".to_string())],
+            "未命中的条目必须被报出（前缀条目按子串命中，不得误报）"
+        );
+        assert_eq!(
+            unmatched_err_map_rows(&table, &[]).len(),
+            2,
+            "空语料下必须全部判未命中，不得恒绿"
         );
     }
 
