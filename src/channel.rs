@@ -59,16 +59,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
-use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::mpsc;
 
 use crate::routes::{ApiErr, AppState};
-
-/// 全通道共用的并发闸（许可数）。
-///
-/// **不是每通道 2 个**：两个部署环境（公共版 / 企业版）指向的是**同一台物理模型机**，
-/// 那台机器的并发能力是全局资源 —— 按通道各给 2 个，两边同时打满就是 4 路并发打到
-/// 同一台机器上。所以这里是**一个**信号量，所有 token 共用。
-const CHANNEL_CONCURRENCY: usize = 2;
 
 /// 长轮询默认等待秒数。
 const DEFAULT_WAIT_SECS: u64 = 20;
@@ -100,13 +93,11 @@ pub fn is_channel_url(url: &str) -> bool {
     url.starts_with("channel://")
 }
 
-/// 通道投递失败：三种成因在网关侧的处理**不同**，不能折叠成一个错误。
+/// 通道投递失败：两种成因在网关侧的处理**不同**，不能折叠成一个错误。
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChanError {
     /// 该通道当前没有客户端挂着 —— 立刻返回，绝不等到超时。
     Offline,
-    /// 全通道并发闸已满（两个部署环境打的是同一台物理模型机）。
-    Busy,
     /// 有客户端接了活，但响应没到（交接后无响应 / 体超时 / 流静默超时）。
     Transport,
 }
@@ -186,8 +177,6 @@ impl ChannelResponse {
 /// 通道注册表：按凭据（token）分桶，每桶一个 FIFO 等待队列 + 一份在飞作业表。
 pub struct ChannelHub {
     inner: Mutex<HashMap<String, TokenState>>,
-    /// 所有通道共用的并发闸（见 `CHANNEL_CONCURRENCY`）。
-    gate: Arc<Semaphore>,
 }
 
 #[derive(Default)]
@@ -220,12 +209,11 @@ struct Offer {
     stream: bool,
 }
 
-/// 作业守卫：响应对象活着 ⇒ 作业在册、许可在手；响应对象被 drop ⇒ 两者一起回收。
+/// 作业守卫：响应对象活着 ⇒ 作业在册；响应对象被 drop ⇒ 作业注销。
 struct JobGuard {
     hub: Arc<ChannelHub>,
     token: String,
     job_id: String,
-    _permit: OwnedSemaphorePermit,
 }
 
 impl Drop for JobGuard {
@@ -241,7 +229,6 @@ impl ChannelHub {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
-            gate: Arc::new(Semaphore::new(CHANNEL_CONCURRENCY)),
         }
     }
 
@@ -269,15 +256,6 @@ impl ChannelHub {
         }
     }
 
-    /// 并发闸拿不到许可时把等待者放回队首，FIFO 顺序不变。
-    fn push_front(&self, token: &str, waiter: mpsc::Sender<Offer>) {
-        self.lock()
-            .entry(token.to_string())
-            .or_default()
-            .waiters
-            .push_front(waiter);
-    }
-
     /// 找一个在飞作业的回传通道（只在这个 token 自己的桶里找）。
     fn job(&self, token: &str, job_id: &str) -> Option<mpsc::Sender<ChanEvent>> {
         self.lock()
@@ -303,7 +281,7 @@ impl Default for ChannelHub {
 
 /// 把一件活交给该通道上挂着的客户端，并等它把状态行回过来。
 ///
-/// `Offline` / `Busy` 都是**立刻**返回；`Transport` 表示客户端接了活但没回音，
+/// `Offline` **立刻**返回；`Transport` 表示客户端接了活但没回音，
 /// 调用方（网关）按传输失败处理。
 pub async fn dispatch(
     st: &AppState,
@@ -330,16 +308,7 @@ pub async fn dispatch(
             None => return Err(ChanError::Offline),
         };
 
-        // ② 全通道并发闸：拿不到许可 ⇒ 立刻 Busy（等待者放回队首）
-        let permit = match Arc::clone(&hub.gate).try_acquire_owned() {
-            Ok(p) => p,
-            Err(_) => {
-                hub.push_front(token, waiter);
-                return Err(ChanError::Busy);
-            }
-        };
-
-        // ③ 建作业（先登记再交接：客户端可能立刻回 head/chunk）
+        // ② 建作业（先登记再交接：客户端可能立刻回 head/chunk）
         let job_id = uuid::Uuid::new_v4().to_string();
         let (tx, mut rx) = mpsc::channel(JOB_QUEUE);
         {
@@ -353,10 +322,9 @@ pub async fn dispatch(
             hub: Arc::clone(&hub),
             token: token.to_string(),
             job_id: job_id.clone(),
-            _permit: permit,
         };
 
-        // ④ 交接；客户端刚好在等满 `wait` 时走了 ⇒ 取回请求头/体、注销作业，换下一个等待者
+        // ③ 交接；客户端刚好在等满 `wait` 时走了 ⇒ 取回请求头/体、注销作业，换下一个等待者
         let offer = Offer {
             job_id,
             protocol: protocol.to_string(),
@@ -375,7 +343,7 @@ pub async fn dispatch(
             }
         }
 
-        // ⑤ 等状态行（或第一块数据 —— 那等价于 200）
+        // ④ 等状态行（或第一块数据 —— 那等价于 200）
         let mut first = None;
         // 状态行只由「第一条 head」或「第一块数据（等价 200）」定一次，之后的事件都不再改它
         let status = match tokio::time::timeout(HEAD_TIMEOUT, rx.recv()).await {

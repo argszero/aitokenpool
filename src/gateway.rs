@@ -453,9 +453,6 @@ async fn forward(
                 Err(crate::channel::ChanError::Offline) => {
                     return Err(err_json(StatusCode::SERVICE_UNAVAILABLE, "通道离线"))
                 }
-                Err(crate::channel::ChanError::Busy) => {
-                    return Err(err_json(StatusCode::SERVICE_UNAVAILABLE, "通道繁忙"))
-                }
                 // 客户端接了活却没回音 ⇒ 与网络错误同判：这把 key 暂时不可用
                 Err(crate::channel::ChanError::Transport) => {
                     st.router.mark_unhealthy(key_id);
@@ -736,9 +733,6 @@ async fn forward_stream(
                 Ok(r) => Upstream::Chan(r),
                 Err(crate::channel::ChanError::Offline) => {
                     return Err(err_json(StatusCode::SERVICE_UNAVAILABLE, "通道离线"))
-                }
-                Err(crate::channel::ChanError::Busy) => {
-                    return Err(err_json(StatusCode::SERVICE_UNAVAILABLE, "通道繁忙"))
                 }
                 Err(crate::channel::ChanError::Transport) => {
                     st.router.mark_unhealthy(key_id);
