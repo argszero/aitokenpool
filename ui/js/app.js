@@ -4380,6 +4380,46 @@
 
     // 找回密码提交（rant 2026-08-20：已注册（含未验证）账号 → 验证码 → 重置密码）
     if (forgotFormEl) {
+      // 「发送验证码」：只校验邮箱，单独一枚按钮。
+      // 原先四格先全校验、提交按钮才发码 ⇒ 只填邮箱时永远过不去，「发码」这一步根本走不到
+      // （宿主 2026-12-19 报的「输入邮箱后不该就能点发送验证码吗」）。
+      const forgotSendBtn = $("#forgot-send-btn");
+      if (forgotSendBtn) {
+        forgotSendBtn.addEventListener("click", async () => {
+          const email = $("#forgot-email").value.trim();
+          const errEl = $("#forgot-error");
+          if (!email) { setFieldError($("#forgot-email"), T("login.err.email")); $("#forgot-email").focus(); return; }
+          clearFieldError($("#forgot-email"));
+          errEl.hidden = true; errEl.textContent = "";
+          const orig = T("forgot.send");
+          forgotSendBtn.disabled = true;
+          forgotSendBtn.textContent = T("verify.sending");
+          try {
+            const r = await api.post("/api/auth/forgot-password", { email });
+            if (r && r.dev_code) { toast(T("verify.devCode") + ": " + r.dev_code, "info"); }
+            else { toast(T("verify.sent"), "success"); }
+            $("#forgot-code").focus();
+            // 同一邮箱服务端 60 秒限频（429）：按钮走完倒计时再放开，不让用户点了白等。
+            let left = 60;
+            forgotSendBtn.textContent = left + "s";
+            const timer = setInterval(() => {
+              left -= 1;
+              if (left <= 0) {
+                clearInterval(timer);
+                forgotSendBtn.disabled = false;
+                forgotSendBtn.textContent = orig;
+              } else {
+                forgotSendBtn.textContent = left + "s";
+              }
+            }, 1000);
+          } catch (err) {
+            errEl.textContent = (err && err.message) ? I18n.mapErr(err.message) : T("forgot.err.fail");
+            errEl.hidden = false;
+            forgotSendBtn.disabled = false;
+            forgotSendBtn.textContent = orig;
+          }
+        });
+      }
       forgotFormEl.addEventListener("submit", async (e) => {
         e.preventDefault();
         const email = $("#forgot-email").value.trim();
@@ -4404,9 +4444,7 @@
         const orig = btn.textContent;
         btn.disabled = true;
         try {
-          // 先发验证码（未发送过则发；已发送会 429，忽略继续用已发的码）
-          try { await api.post("/api/auth/forgot-password", { email }); }
-          catch (fe) { /* 429 说明已有码，忽略 */ }
+          // 只重置：验证码由上面那枚「发送验证码」按钮负责发（这里再发一次会作废用户手里那个码）。
           const r = await api.post("/api/auth/reset-password", { email, code, new_password: pw });
           if (r && r.status === "ok") {
             // ⚠️ 第二个实参是**分级**，不是判据：它必须来自 toast 的分级词表

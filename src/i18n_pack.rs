@@ -112,12 +112,12 @@ const EN_END: &str = "\n  };";
 ///
 /// ⚠️ `T_LITERAL_COUNT` 是 `T("…")` **调用点**总数，不是键数，也不是去重后的键数 ——
 /// 三个集合各不相同（坑 99）；说「这个数不该变」之前先确认它在数哪个集合。
-const ZH_KEY_COUNT: usize = 849;
-const EN_KEY_COUNT: usize = 849;
-const STATIC_ATTR_COUNT: usize = 357;
-const STATIC_ATTR_DISTINCT: usize = 328;
-const T_LITERAL_COUNT: usize = 599;
-const T_LITERAL_DISTINCT: usize = 467;
+const ZH_KEY_COUNT: usize = 850;
+const EN_KEY_COUNT: usize = 850;
+const STATIC_ATTR_COUNT: usize = 358;
+const STATIC_ATTR_DISTINCT: usize = 329;
+const T_LITERAL_COUNT: usize = 605;
+const T_LITERAL_DISTINCT: usize = 468;
 
 /// 切出语言包区段（起点标记 → 终点标记，含起点）。
 fn pack_region<'a>(src: &'a str, start_mark: &str, end_mark: &str) -> &'a str {
