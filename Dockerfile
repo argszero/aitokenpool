@@ -1,9 +1,9 @@
-# AITokenPool — multi-stage release image (v0.7.39)
+# AITokenPool — multi-stage release image (v0.7.40)
 #
-# Build: docker build -t aitokenpool:0.7.39 .
+# Build: docker build -t aitokenpool:0.7.40 .
 # Run:   docker run -p 8080:8080 -v "$PWD/atp-data:/data" \
 #          -e ATP_MASTER_KEY="$(openssl rand -hex 32)" \
-#          aitokenpool:0.7.39
+#          aitokenpool:0.7.40
 #
 # Notes:
 #   - unified data dir (rant 2026-08-19T20:53:23): ATP_DATA_DIR=/data holds
