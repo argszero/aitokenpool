@@ -3272,7 +3272,7 @@ const R165_CONTROL_SELECT: &str = "id=\"tx-range\"";
 
 /// 派生结果的**阳性对照**（#451）：`ui/index.html` 的选项集一漂移就响亮地失败，
 /// 而不是让规则 1 静默失去射程（空集上的「不许出现」恒真 —— 坑 68 同族）。
-const R165_OPTIONS: [&str; 5] = ["24h", "7d", "30d", "all", "custom"];
+const R165_OPTIONS: [&str; 6] = ["1h", "24h", "7d", "30d", "all", "custom"];
 
 /// 粒度函数名与窗口真源名。
 const R165_GRAIN_FN: &str = "txTrendBucket";

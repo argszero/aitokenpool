@@ -14,7 +14,7 @@
 
   let activeView = "dashboard";
   // 交易类型筛选**只有一份状态**：`txTable.filters.type`（见 txTypeFilter()，原 `txTab` 已删）
-  let txRange = "24h"; // 交易时间段快捷范围：24h / 7d / 30d / all / custom（默认最近 24 小时，rant 2026-08-22T10:50:00）
+  let txRange = "24h"; // 交易时间段快捷范围：1h / 24h / 7d / 30d / all / custom（默认最近 24 小时，rant 2026-08-22T10:50:00）
   let txCustomStart = ""; // 自定义开始（datetime-local 值，本地时区）
   let txCustomEnd = ""; // 自定义结束
   let isGuest = false; // 游客模式（US-1：未登录可浏览市场）
@@ -2057,7 +2057,8 @@
     const now = new Date();
     const MS = (h) => h * 3600 * 1000;
     let start = null, end = null;
-    if (txRange === "24h") start = new Date(now - MS(24));
+    if (txRange === "1h") start = new Date(now - MS(1));
+    else if (txRange === "24h") start = new Date(now - MS(24));
     else if (txRange === "7d") start = new Date(now - MS(24 * 7));
     else if (txRange === "30d") start = new Date(now - MS(24 * 30));
     else if (txRange === "custom") {

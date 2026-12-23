@@ -112,10 +112,10 @@ const EN_END: &str = "\n  };";
 ///
 /// ⚠️ `T_LITERAL_COUNT` 是 `T("…")` **调用点**总数，不是键数，也不是去重后的键数 ——
 /// 三个集合各不相同（坑 99）；说「这个数不该变」之前先确认它在数哪个集合。
-const ZH_KEY_COUNT: usize = 850;
-const EN_KEY_COUNT: usize = 850;
-const STATIC_ATTR_COUNT: usize = 358;
-const STATIC_ATTR_DISTINCT: usize = 329;
+const ZH_KEY_COUNT: usize = 851;
+const EN_KEY_COUNT: usize = 851;
+const STATIC_ATTR_COUNT: usize = 359;
+const STATIC_ATTR_DISTINCT: usize = 330;
 const T_LITERAL_COUNT: usize = 605;
 const T_LITERAL_DISTINCT: usize = 468;
 
@@ -338,7 +338,7 @@ struct I18nNestingScan {
 ///
 /// ⚠️ 只有**文本**属性（`data-i18n`）会砸后代：`data-i18n-title` / `-label` / `-ph`
 /// 走 `setAttribute`，只写那一个属性，子标记原样保留。因此 `select#tx-range`（带
-/// `data-i18n-title`）里的五个 `<option data-i18n="tx.range.*">` 是**合法**形态，
+/// `data-i18n-title`）里的六个 `<option data-i18n="tx.range.*">` 是**合法**形态，
 /// 本规则不会误报 —— 这条边界由 `nested_i18n_detector_detects_injected_defects` 钉住。
 ///
 /// ⚠️ 为什么两道既有门禁都看不见这类缺陷：`every_static_i18n_attribute_resolves` 只问
@@ -1572,7 +1572,7 @@ mod tests {
         assert_eq!(s.text_carriers, 2, "阳性对照：应看到 2 个文本载体");
 
         // ③ 合法形态：祖先只带**属性型**钩子（`data-i18n-title`），子标记存活。
-        //    真实形态＝`select#tx-range` 里的五个 `<option data-i18n="tx.range.*">`。
+        //    真实形态＝`select#tx-range` 里的六个 `<option data-i18n="tx.range.*">`。
         let title_parent = r#"<select data-i18n-title="tx.range.title"><option data-i18n="tx.range.24h">24 小时</option><option data-i18n="tx.range.7d">7 天</option></select>"#;
         assert!(
             scan_i18n_nesting(title_parent).violations.is_empty(),
