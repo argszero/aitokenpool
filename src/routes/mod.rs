@@ -12,6 +12,7 @@
 pub mod admin;
 pub mod admin_models;
 pub mod api_keys;
+pub mod feedback;
 pub mod ops;
 pub mod org;
 pub mod raise;
@@ -757,6 +758,13 @@ pub fn router() -> Router<AppState> {
         .route("/api/admin/usage", get(admin::usage))
         // 共享概览（issue #456）：哪些成员共享了模型、共享了哪些模型
         .route("/api/admin/sharings", get(admin::sharings))
+        // 用户反馈（宿主 2026-12-28）：普通用户直接提交，管理员集中查看与处理
+        .route("/api/feedback", post(feedback::create).get(feedback::list))
+        .route("/api/admin/feedback", get(feedback::admin_list))
+        .route(
+            "/api/admin/feedback/:id",
+            axum::routing::patch(feedback::admin_patch).delete(feedback::admin_remove),
+        )
         // P2-C：部门管理 / 加额审批 / 运营者
         .route("/api/admin/departments", get(org::list).post(org::create))
         .route(
@@ -3787,5 +3795,186 @@ mod tests {
             during >= 20,
             "argon2 必须在 DB 锁之外运行：请求期间观测者应能拿到锁，实测 {during} 次（修复前为 0 次）"
         );
+    }
+
+    /// 用户反馈（宿主 2026-12-28）：普通用户能提交并看到自己的反馈，管理员能看到全部、
+    /// 回复、改状态与删除；非管理员碰不到管理端的三个入口。
+    #[tokio::test]
+    async fn feedback_users_submit_and_admins_triage() {
+        let st = test_state("feedback");
+        let demo = login_bearer(&st, "demo@aitokenpool.local", "demo1234").await;
+        let admin = login_bearer(&st, "admin@aitokenpool.local", "admin1234").await;
+
+        // 提交（首尾空白被裁掉）
+        let (s, body) = post(
+            st.clone(),
+            "/api/feedback",
+            r#"{"content":"  希望增加导出功能  "}"#,
+            Some(&demo),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "提交反馈应 200: {body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let id = v["id"].as_i64().expect("返回 id");
+        assert_eq!(v["status"], "open");
+        assert_eq!(v["content"], "希望增加导出功能");
+
+        // 自己的列表能看到
+        let (s, body) = get(st.clone(), "/api/feedback", Some(&demo)).await;
+        assert_eq!(s, StatusCode::OK);
+        let mine: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0]["id"], id);
+        assert_eq!(mine[0]["reply"], "");
+
+        // 非管理员看不了、改不了、删不了管理端
+        let (s, _) = get(st.clone(), "/api/admin/feedback", Some(&demo)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "普通用户不能看全部反馈");
+        let (s, _) = patch(
+            st.clone(),
+            &format!("/api/admin/feedback/{id}"),
+            r#"{"status":"resolved"}"#,
+            Some(&demo),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = del(
+            st.clone(),
+            &format!("/api/admin/feedback/{id}"),
+            Some(&demo),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+
+        // 管理员看全部（带成员邮箱 / 昵称），可 ?status= 过滤
+        let (s, body) = get(st.clone(), "/api/admin/feedback", Some(&admin)).await;
+        assert_eq!(s, StatusCode::OK);
+        let all: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0]["email"], "demo@aitokenpool.local");
+        assert_eq!(all[0]["name"], "demo");
+        let (_, body) = get(
+            st.clone(),
+            "/api/admin/feedback?status=resolved",
+            Some(&admin),
+        )
+        .await;
+        let filtered: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert!(filtered.is_empty(), "还没处理的反馈不该出现在 resolved 里");
+
+        // 管理员回复 + 标记已解决
+        let (s, body) = patch(
+            st.clone(),
+            &format!("/api/admin/feedback/{id}"),
+            r#"{"status":"resolved","reply":"已排期"}"#,
+            Some(&admin),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "管理员处理应 200: {body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["status"], "resolved");
+        assert_eq!(v["reply"], "已排期");
+
+        // 用户看到状态与回复；别的用户看不到这条
+        let (_, body) = get(st.clone(), "/api/feedback", Some(&demo)).await;
+        let mine: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(mine[0]["status"], "resolved");
+        assert_eq!(mine[0]["reply"], "已排期");
+        let (_, body) = get(st.clone(), "/api/feedback", Some(&admin)).await;
+        let admins_own: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert!(admins_own.is_empty(), "别人的反馈不出现在自己的列表里");
+
+        // 删除 → 用户列表为空；再删 404
+        let (s, body) = del(
+            st.clone(),
+            &format!("/api/admin/feedback/{id}"),
+            Some(&admin),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "删除应 200: {body}");
+        let (_, body) = get(st.clone(), "/api/feedback", Some(&demo)).await;
+        let mine: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert!(mine.is_empty(), "删除后不再出现");
+        let (s, _) = del(
+            st.clone(),
+            &format!("/api/admin/feedback/{id}"),
+            Some(&admin),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    /// 反馈入口的输入校验与管理端 404：空内容 / 超长 / 非法状态 / 不存在的 id，
+    /// 以及 PATCH 只传 reply 时状态保持不变。
+    #[tokio::test]
+    async fn feedback_validates_content_and_status() {
+        let st = test_state("feedback_validation");
+        let demo = login_bearer(&st, "demo@aitokenpool.local", "demo1234").await;
+        let admin = login_bearer(&st, "admin@aitokenpool.local", "admin1234").await;
+
+        let (s, body) = post(
+            st.clone(),
+            "/api/feedback",
+            r#"{"content":"   "}"#,
+            Some(&demo),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "空反馈应被拒: {body}");
+        assert!(body.contains("反馈内容不能为空"), "{body}");
+
+        let long = "长".repeat(2001);
+        let (s, body) = post(
+            st.clone(),
+            "/api/feedback",
+            &format!(r#"{{"content":"{long}"}}"#),
+            Some(&demo),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "超长反馈应被拒: {body}");
+        assert!(body.contains("反馈内容不能超过 2000 字"), "{body}");
+
+        let (s, body) = post(
+            st.clone(),
+            "/api/feedback",
+            r#"{"content":"ok"}"#,
+            Some(&demo),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let id = v["id"].as_i64().unwrap();
+
+        let (s, body) = patch(
+            st.clone(),
+            &format!("/api/admin/feedback/{id}"),
+            r#"{"status":"done"}"#,
+            Some(&admin),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "非法状态应被拒: {body}");
+        assert!(body.contains("状态只能是 open 或 resolved"), "{body}");
+
+        let (s, body) = patch(
+            st.clone(),
+            "/api/admin/feedback/999999",
+            r#"{"status":"resolved"}"#,
+            Some(&admin),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "不存在的反馈: {body}");
+        assert!(body.contains("反馈不存在"), "{body}");
+
+        // 只回复不改状态：状态保持 open
+        let (s, body) = patch(
+            st.clone(),
+            &format!("/api/admin/feedback/{id}"),
+            r#"{"reply":"收到"}"#,
+            Some(&admin),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["status"], "open", "只回复不改状态");
+        assert_eq!(v["reply"], "收到");
     }
 }
