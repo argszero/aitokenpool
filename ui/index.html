@@ -601,6 +601,34 @@
       </div>
     </section>
 
+    <!-- 用户反馈（宿主 2026-12-28）：普通用户直接提交反馈、查看处理进度与管理员回复 -->
+    <section class="view hidden" id="view-feedback">
+      <header class="page-head">
+        <div>
+          <div class="crumb" data-i18n="feedback.crumb">/ 用户反馈</div>
+          <h2 data-i18n="view.feedback">用户反馈</h2>
+          <p data-i18n="view.feedback.sub">遇到问题或有建议？直接写下来，管理员会看到并回复</p>
+        </div>
+      </header>
+      <div class="card">
+        <h3 data-i18n="feedback.form.title">写一条反馈</h3>
+        <p class="card-sub" data-i18n="feedback.form.sub">描述你遇到的问题或想要的功能，越具体越好</p>
+        <div class="form">
+          <label class="f"><span data-i18n="feedback.form.content">反馈内容</span>
+            <textarea id="fb-content" class="input" rows="4" maxlength="2000" data-i18n-ph="feedback.form.ph" placeholder="例如：交易记录页希望能按模型筛选…"></textarea>
+          </label>
+          <div class="form-row">
+            <button type="button" class="btn btn-primary" id="fb-submit" data-i18n="feedback.form.submit">提交反馈</button>
+          </div>
+        </div>
+      </div>
+      <div class="card mt16">
+        <h3 data-i18n="feedback.list.title">我的反馈</h3>
+        <p class="card-sub" data-i18n="feedback.list.sub">管理员处理后会在这里显示状态与回复</p>
+        <div id="fb-list"></div>
+      </div>
+    </section>
+
     <!-- 管理员角色视图 Admin（同一套产品中的角色权限） -->
     <section class="view hidden" id="view-admin">
       <header class="page-head">
@@ -616,6 +644,7 @@
         <button class="tab" data-admin-tab="usage" data-i18n="admin.tab.usage">用量报表</button>
         <button class="tab" data-admin-tab="org" data-i18n="admin.tab.org">组织管理</button>
         <button class="tab" data-admin-tab="models" data-i18n="admin.tab.models">模型管理</button>
+        <button class="tab" data-admin-tab="feedback" data-i18n="admin.tab.feedback">用户反馈</button>
       </div>
 
       <div class="admin-pane" data-admin-pane="employees">
@@ -671,6 +700,33 @@
             <table class="table">
               <thead><tr><th data-i18n="admin.share.col.provider">厂商</th><th data-i18n="admin.share.col.model">模型</th><th class="num" data-i18n="admin.share.col.sharers">共享成员</th><th class="num" data-i18n="admin.share.col.live">正在共享</th><th data-i18n="admin.share.col.owners">共享者</th></tr></thead>
               <tbody id="share-admin-models"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- 用户反馈（宿主 2026-12-28）：管理员集中查看、回复、标记处理与删除 -->
+      <div class="admin-pane hidden" data-admin-pane="feedback">
+        <div class="stat-grid" id="fb-admin-stats"></div>
+        <div class="toolbar">
+          <span class="search">
+            <input id="fb-admin-search" class="input" data-i18n-ph="admin.feedback.search.ph" placeholder="搜索成员 / 内容…">
+            <button type="button" class="search-clear" hidden data-i18n-label="mk.clear" aria-label="清空搜索" data-i18n-title="mk.clear" title="清空搜索">×</button>
+          </span>
+          <select id="fb-admin-filter" class="input">
+            <option value="" data-i18n="admin.feedback.filter.all">全部状态</option>
+            <option value="open" data-i18n="feedback.status.open">待处理</option>
+            <option value="resolved" data-i18n="feedback.status.resolved">已处理</option>
+          </select>
+          <span class="grow"></span>
+        </div>
+        <div class="card">
+          <h3 data-i18n="admin.feedback.title">用户反馈</h3>
+          <p class="card-sub" data-i18n="admin.feedback.sub">成员提交的反馈 → 管理员回复 / 标记处理 / 删除</p>
+          <div class="table-wrap compact">
+            <table class="table">
+              <thead><tr><th data-i18n="admin.feedback.col.member">成员</th><th data-i18n="admin.feedback.col.content">反馈内容</th><th data-i18n="admin.feedback.col.status">状态</th><th data-i18n="admin.feedback.col.time">提交时间</th><th data-i18n="admin.feedback.col.action">操作</th></tr></thead>
+              <tbody id="fb-admin-body"></tbody>
             </table>
           </div>
         </div>
@@ -911,7 +967,7 @@
 
 <script src="js/api.js?v=20261012-1"></script>
 <script src="js/data.js?v=20261017-2"></script>
-<script src="js/i18n.js?v=20261223-1"></script>
-<script src="js/app.js?v=20261223-1"></script>
+<script src="js/i18n.js?v=20261228-1"></script>
+<script src="js/app.js?v=20261228-1"></script>
 </body>
 </html>

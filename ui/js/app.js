@@ -532,6 +532,7 @@
     transactions: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.5L14 21l-2-1.5L10 21l-2-1.5L6 21V3z"/><path d="M9 8h6M9 12h6"/></svg>',
     admin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/><path d="M9.5 12l2 2 3.5-3.5"/></svg>',
     settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h13M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="19" cy="18" r="2"/></svg>',
+    feedback: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/><path d="M8.5 11h7M8.5 14.5h4"/></svg>',
   };
 
   const NAV = [
@@ -541,6 +542,7 @@
       { id: "sharing", icon: "sharing", label: "nav.sharing" },
       { id: "wallet", icon: "wallet", label: "nav.wallet" },
       { id: "transactions", icon: "transactions", label: "nav.transactions" },
+      { id: "feedback", icon: "feedback", label: "nav.feedback" },
     ]},
     { g: "nav.role", items: [
       { id: "admin", icon: "admin", label: "nav.admin", role: "admin" },
@@ -555,6 +557,7 @@
   const VIEW_TITLE = {
     dashboard: "view.dashboard", marketplace: "view.marketplace", sharing: "view.sharing",
     wallet: "view.wallet", transactions: "view.transactions", settings: "view.settings",
+    feedback: "view.feedback",
     admin: "view.admin",
     ops: "view.ops",
   };
@@ -688,6 +691,7 @@
     else if (id === "sharing") { renderSharing(); if (loggedIn()) loadSharing(); }
     else if (id === "wallet") { renderWallet(); if (loggedIn()) loadWallet(); }
     else if (id === "transactions") { renderTransactions(); if (loggedIn()) loadTransactions(); }
+    else if (id === "feedback") { renderFeedback(); if (loggedIn()) loadFeedback(); }
     else if (id === "settings") { renderSettings(); if (loggedIn()) loadApiKeys(); }
     else if (id === "admin") { renderAdmin(); if (loggedIn() && D.USER.role === "admin") loadAdmin(); }
     else if (id === "ops") { renderOps(); if (loggedIn() && D.USER.role === "ops") loadOps(); }
@@ -1491,6 +1495,50 @@
     }).catch((err) => {
       const msg = (err && err.message) ? I18n.mapErr(err.message) : T("wallet.raise.fail");
       toast(msg, "error");
+    });
+  }
+
+  /* --- 用户反馈（宿主 2026-12-28）：普通用户直接提交、看自己的处理进度与回复 --- */
+
+  const FB_STATUS = {
+    open: { text: () => T("feedback.status.open"), cls: "warn" },
+    resolved: { text: () => T("feedback.status.resolved"), cls: "ok" },
+  };
+
+  function renderFeedback() {
+    const el = $("#fb-list");
+    if (!el) return;
+    const list = Live.feedback;
+    if (!list) {
+      setLiveError(el, loadErrorHtml(T("feedback.loadFail"), T("err.loadFail")), () => loadFeedback());
+      return;
+    }
+    el.innerHTML = list.length ? list.map((f) =>
+      '<div class="mini-item"><div><div class="t">' + esc(f.content) + "</div>" +
+      '<div class="d">' + timeCell(f.created_at) + " · " + badge(f.status, FB_STATUS) + "</div>" +
+      (f.reply ? '<div class="d">' + esc(T("feedback.reply.label")) + "：" + esc(f.reply) + "</div>" : "") +
+      "</div></div>").join("")
+      : emptyState(T("feedback.empty"), T("feedback.empty.sub"));
+  }
+
+  async function loadFeedback() {
+    if (!loggedIn()) return;
+    try { await liveLoad("feedback", "/api/feedback"); } catch (e) { Live.feedback = null; }
+    renderFeedback();
+  }
+
+  function submitFeedback() {
+    const box = $("#fb-content");
+    if (!box) return;
+    const content = String(box.value).trim();
+    if (!content) { setFieldError(box, T("feedback.err.empty")); return; }
+    clearFieldError(box);
+    api.post("/api/feedback", { content }).then(async () => {
+      box.value = "";
+      toast(T("feedback.submit.ok"), "success");
+      await loadFeedback();
+    }).catch((err) => {
+      toast((err && err.message) ? I18n.mapErr(err.message) : T("feedback.submit.fail"), "error");
     });
   }
 
@@ -2962,6 +3010,8 @@
       renderAdminModels();
     } else if (tab === "sharings") {
       renderAdminSharings();
+    } else if (tab === "feedback") {
+      renderAdminFeedback();
     }
   }
 
@@ -3186,7 +3236,90 @@
     try { await liveLoad("raiseRequests", "/api/raise-requests"); } catch (e) { Live.raiseRequests = null; }
     try { await liveLoad("adminModels", "/api/admin/models"); } catch (e) { Live.adminModels = null; }
     try { await liveLoad("adminSharings", "/api/admin/sharings"); } catch (e) { Live.adminSharings = null; }
+    try { await liveLoad("adminFeedback", "/api/admin/feedback"); } catch (e) { Live.adminFeedback = null; }
     renderAdmin();
+  }
+
+  /* --- 管理员：用户反馈（宿主 2026-12-28）：查看全部 / 搜索 / 状态筛选 / 回复 / 标记处理 / 删除 --- */
+
+  // 表头 5 列（成员 / 内容 / 状态 / 时间 / 操作）必须与 ui/index.html 的 thead、空态行、失败行一致 —— `table_gate` 盯着。
+  function renderAdminFeedback() {
+    if (!Live.adminFeedback) {
+      $("#fb-admin-stats").innerHTML = "";
+      setLiveError($("#fb-admin-body"), loadErrorRow(5, T("admin.feedback.loadFail"), T("err.loadFail")), () => loadAdmin());
+      pulseTbody($("#fb-admin-body"));
+      return;
+    }
+    const all = Live.adminFeedback;
+    const rawQ = ($("#fb-admin-search") && $("#fb-admin-search").value) || "";
+    const q = rawQ.toLowerCase();
+    const statusFilter = ($("#fb-admin-filter") && $("#fb-admin-filter").value) || "";
+    const hit = (v) => !q || String(v || "").toLowerCase().includes(q);
+    const list = all.filter((f) => (!statusFilter || f.status === statusFilter) &&
+      (hit(f.name) || hit(f.email) || hit(f.content)));
+    const openN = all.filter((f) => f.status === "open").length;
+    $("#fb-admin-stats").innerHTML = [
+      stat(T("admin.feedback.stats.total"), String(all.length), T("admin.feedback.stats.total.sub")),
+      stat(T("admin.feedback.stats.open"), String(openN), T("admin.feedback.stats.open.sub")),
+      stat(T("admin.feedback.stats.resolved"), String(all.length - openN), T("admin.feedback.stats.resolved.sub")),
+    ].join("");
+    $("#fb-admin-body").innerHTML = list.length ? list.map((f) => {
+      const i = all.indexOf(f);
+      return "<tr data-fb-row='" + i + "'><td data-label='" + T("admin.feedback.col.member") + "'><strong>" + hl(f.name || f.email, rawQ) + "</strong>" +
+        "<div class='muted' style='font-size:12px'>" + hl(f.email, rawQ) + "</div></td>" +
+        "<td data-label='" + T("admin.feedback.col.content") + "'>" + hl(f.content, rawQ) +
+        (f.reply ? "<div class='muted' style='font-size:12px'>" + esc(T("admin.feedback.reply.shown", { reply: f.reply })) + "</div>" : "") + "</td>" +
+        "<td data-label='" + T("admin.feedback.col.status") + "'>" + badge(f.status, FB_STATUS) + "</td>" +
+        "<td data-label='" + T("admin.feedback.col.time") + "'>" + timeCell(f.created_at, true) + "</td>" +
+        "<td data-label='" + T("admin.feedback.col.action") + "'>" +
+        "<button class='btn btn-ghost' style='padding:4px 10px;font-size:12px' data-fb-reply='" + i + "'>" + T("admin.feedback.reply") + "</button> " +
+        "<button class='btn btn-ghost' style='padding:4px 10px;font-size:12px' data-fb-toggle='" + i + "'>" + (f.status === "open" ? T("admin.feedback.resolve") : T("admin.feedback.reopen")) + "</button> " +
+        "<button class='btn btn-danger' style='padding:4px 10px;font-size:12px' data-fb-del='" + i + "'>" + T("common.delete") + "</button></td></tr>";
+    }).join("") : emptyRow(5, T("admin.feedback.empty"), T("admin.feedback.empty.sub"));
+    pulseTbody($("#fb-admin-body"));
+  }
+
+  function replyFeedback(i) {
+    const list = Live.adminFeedback || [];
+    const f = list[i];
+    if (!f) return;
+    const row = document.querySelector('[data-fb-row="' + i + '"]');
+    if (!row) return;
+    const cell = row.children[row.children.length - 1];
+    inlineForm(cell, {
+      value: f.reply || "",
+      placeholder: T("admin.feedback.reply.ph"),
+      width: "200px",
+      validate: (raw) => (raw.length > 2000 ? T("admin.feedback.reply.err") : null),
+      onSubmit: (raw) => {
+        api.patch("/api/admin/feedback/" + f.id, { reply: raw }).then(async () => {
+          await loadAdmin();
+          toast(T("admin.feedback.reply.ok"), "success");
+        }).catch((err) => toast((err && err.message) ? I18n.mapErr(err.message) : T("admin.feedback.reply.fail"), "error"));
+      },
+      onCancel: () => renderAdmin(),
+    });
+  }
+
+  function toggleFeedback(i) {
+    const list = Live.adminFeedback || [];
+    const f = list[i];
+    if (!f) return;
+    const next = f.status === "resolved" ? "open" : "resolved";
+    api.patch("/api/admin/feedback/" + f.id, { status: next }).then(async () => {
+      await loadAdmin();
+      toast(next === "resolved" ? T("admin.feedback.resolved.ok") : T("admin.feedback.reopened.ok"), "success");
+    }).catch((err) => toast((err && err.message) ? I18n.mapErr(err.message) : T("admin.feedback.toggle.fail"), "error"));
+  }
+
+  function deleteFeedback(i) {
+    const list = Live.adminFeedback || [];
+    const f = list[i];
+    if (!f) return;
+    api.del("/api/admin/feedback/" + f.id).then(async () => {
+      await loadAdmin();
+      toast(T("admin.feedback.del.ok"), "success");
+    }).catch((err) => toast((err && err.message) ? I18n.mapErr(err.message) : T("admin.feedback.del.fail"), "error"));
   }
 
   /* --- 组织管理：部门列表 + 部门 CRUD + 每月点数分配 --- */
@@ -3761,9 +3894,13 @@
     resetSearch($("#ak-search"));
     resetSearch($("#emp-search"));
     resetSearch($("#share-admin-search"));
+    resetSearch($("#fb-admin-search"));
+    $("#fb-admin-filter").value = "";
     resetSearch($("#model-search"));
     resetSearch($("#od-search"));
     resetSearch($("#ops-search"));
+    // 反馈输入框也是会话留下的（登出不重载页面）
+    $("#fb-content").value = "";
     // 展开中的市场行同样是这个会话留下的（`renderMarketplace` 按它渲染详情行）
     mkExpanded = null;
   }
@@ -3964,6 +4101,8 @@
     opsUsers: null,      // P2-C GET /api/ops/users
     adminModels: null,   // rant 20:40:29 GET /api/admin/models（管理表格数据源）
     adminSharings: null, // issue #456 GET /api/admin/sharings → {users, models, totals}
+    feedback: null,      // GET /api/feedback（当前用户自己的反馈）
+    adminFeedback: null, // GET /api/admin/feedback（管理员视角的全部反馈）
   };
 
   // 身份边界（C2132）：`Live` 是**按会话**缓存，必须在**会话结束**（exitGuest：登出 / 401）
@@ -4999,6 +5138,19 @@
 
     // 共享概览（issue #456）：一个搜索框同时过滤「共享成员」与「共享模型」两张表
     wireSearch($("#share-admin-search"), renderAdmin);
+
+    // 用户反馈（宿主 2026-12-28）：普通用户提交 + 管理员列表搜索 / 状态筛选 / 行内操作
+    $("#fb-submit").addEventListener("click", (e) => withLoading(e.currentTarget, submitFeedback));
+    wireSearch($("#fb-admin-search"), renderAdmin);
+    $("#fb-admin-filter").addEventListener("change", renderAdmin);
+    $("#fb-admin-body").addEventListener("click", (e) => {
+      const rp = e.target.closest("[data-fb-reply]");
+      if (rp) { replyFeedback(Number(rp.dataset.fbReply)); return; }
+      const tg = e.target.closest("[data-fb-toggle]");
+      if (tg) { toggleFeedback(Number(tg.dataset.fbToggle)); return; }
+      const dl = e.target.closest("[data-fb-del]");
+      if (dl) { confirmInline(dl, () => deleteFeedback(Number(dl.dataset.fbDel)), T("admin.feedback.del.confirm")); return; }
+    });
 
     $("#add-model-btn").addEventListener("click", () => openModelForm(null));
     $("#model-confirm").addEventListener("click", (e) => withLoading(e.currentTarget, confirmModel));

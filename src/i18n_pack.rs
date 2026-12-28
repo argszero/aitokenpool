@@ -51,6 +51,7 @@ const BACKEND_ERROR_SOURCES: &[(&str, &str)] = &[
         include_str!("routes/admin_models.rs"),
     ),
     ("src/routes/api_keys.rs", include_str!("routes/api_keys.rs")),
+    ("src/routes/feedback.rs", include_str!("routes/feedback.rs")),
     // GitHub 登录（rant 2026-11-09T14:43:55）：错误体是**机器码 + 英文 detail**
     //（消费方是自带本地化的桌面客户端），故不新增中文文案键；名册在此登记是因为
     // 本文件**确实**发出 `"error"` 站点，漏登记就等于那几条不受任何门禁覆盖。
@@ -78,8 +79,8 @@ const ERR_MAP_END: &str = "\n  ];";
 /// 这两个数把「提取器静默失真」与「后端/词表真的变了」区分开：语料被判空时，
 /// 「每条中文都在词表里」会**恒真**——这正是 C2106 坑 245（提取器返回空字典 ⇒
 /// 「0 处漂移」的假绿）。
-const ERR_MAP_ENTRY_COUNT: usize = 55;
-const BACKEND_ERROR_CJK_COUNT: usize = 52;
+const ERR_MAP_ENTRY_COUNT: usize = 59;
+const BACKEND_ERROR_CJK_COUNT: usize = 56;
 
 /// 语言包区段的起止标记。
 ///
@@ -112,12 +113,12 @@ const EN_END: &str = "\n  };";
 ///
 /// ⚠️ `T_LITERAL_COUNT` 是 `T("…")` **调用点**总数，不是键数，也不是去重后的键数 ——
 /// 三个集合各不相同（坑 99）；说「这个数不该变」之前先确认它在数哪个集合。
-const ZH_KEY_COUNT: usize = 851;
-const EN_KEY_COUNT: usize = 851;
-const STATIC_ATTR_COUNT: usize = 359;
-const STATIC_ATTR_DISTINCT: usize = 330;
-const T_LITERAL_COUNT: usize = 605;
-const T_LITERAL_DISTINCT: usize = 468;
+const ZH_KEY_COUNT: usize = 908;
+const EN_KEY_COUNT: usize = 908;
+const STATIC_ATTR_COUNT: usize = 383;
+const STATIC_ATTR_DISTINCT: usize = 352;
+const T_LITERAL_COUNT: usize = 645;
+const T_LITERAL_DISTINCT: usize = 505;
 
 /// 切出语言包区段（起点标记 → 终点标记，含起点）。
 fn pack_region<'a>(src: &'a str, start_mark: &str, end_mark: &str) -> &'a str {
@@ -2803,7 +2804,7 @@ mod tests {
     /// 两者都数**站点**（不是去重后的文案）：`READABLE` 是提取器读得到的值，
     /// `STRUCTURED` 是按设计不进语料的结构化信封。新增一条错误文案就是在改这两个数 ——
     /// 这正是它们的作用：它们证明扫描器没有变瞎，而不是证明语料静止。
-    const READABLE_ERROR_WRITE_SITES: usize = 101;
+    const READABLE_ERROR_WRITE_SITES: usize = 106;
     const STRUCTURED_ERROR_WRITE_SITES: usize = 2;
 
     /// **每一处**错误文案站点的值都必须是提取器读得到的写法。

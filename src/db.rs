@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 use std::collections::HashMap;
 
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// 打开（或创建）数据库并执行幂等迁移（生产标准：空库只建表，不种任何假数据）
 pub fn open(path: &str) -> Result<Connection> {
@@ -149,6 +149,16 @@ pub fn migrate(conn: &Connection) -> Result<()> {
             created_at  TEXT NOT NULL DEFAULT (datetime('now')),
             reviewed_by INTEGER,
             reviewed_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS feedback (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id    INTEGER NOT NULL REFERENCES users(id),
+            content    TEXT NOT NULL,
+            status     TEXT NOT NULL DEFAULT 'open',
+            reply      TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            handled_by INTEGER
         );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_models_provider_model
             ON models(provider, model);
@@ -472,6 +482,23 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_github_id
             ON users(github_id) WHERE github_id <> '';",
+    )?;
+    // v19（宿主 2026-12-28）：用户反馈 —— 普通用户直接提交、管理员集中查看与处理。
+    // 一张表：内容 + 状态（open / resolved）+ 管理员回复；`handled_by` 记最后处理的管理员。
+    // 老库开库即建（IF NOT EXISTS），新库由上面的建表批次同时建出同一张表。
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS feedback (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id    INTEGER NOT NULL REFERENCES users(id),
+            content    TEXT NOT NULL,
+            status     TEXT NOT NULL DEFAULT 'open',
+            reply      TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            handled_by INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback(status);
+        CREATE INDEX IF NOT EXISTS idx_feedback_user_id ON feedback(user_id);",
     )?;
     // schema_version 记录**最高的**已迁移版本。⚠️ 必须用 MAX 读：该表没有唯一约束，
     // 而 `INSERT OR REPLACE` 在无冲突时就是普通 INSERT —— 只读第一行的话

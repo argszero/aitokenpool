@@ -89,6 +89,7 @@
 | `transactions_rollup` | 交易明细折叠出的分钟级**可加**汇总（`src/tx_rollup.rs`）；聚合与交易页列表经视图 `tx_facts` 取数，见下 |
 | `usage_records` | 调用明细（tokens 拆 input / cached / output） |
 | `departments` / `raise_requests` | 部门 + 成员加额申请（企业版） |
+| `feedback` | 用户反馈（content / status: open\|resolved / reply / handled_by / created_at / updated_at；v19 起） |
 | `email_verifications` | 注册邮箱验证码（与 `users.verified` 配套，v6 起） |
 | `schema_version` | 迁移记录（当前版本见 `src/db.rs` 的 `SCHEMA_VERSION`） |
 
@@ -119,6 +120,7 @@
 - `GET /api/admin/sharings` — 共享概览：哪些成员共享了模型、共享了哪些模型（按成员 / 按模型两组聚合，不含任何 key 值）
 - `GET/POST /api/admin/departments` + `PATCH/DELETE /api/admin/departments/:id` — 部门管理（role=admin）
 - `POST/GET /api/raise-requests` + `POST /api/admin/raise-requests/:id/{approve,reject}` — 加额申请 / 审批
+- `POST/GET /api/feedback` + `GET/PATCH/DELETE /api/admin/feedback` — 用户反馈：成员提交与查看自己的反馈；管理员看全部（`?status=` 过滤）、回复、改状态或删除
 - `GET /api/ops/runtime` / `users`，`POST /api/ops/credits` — 运营者视图（role=ops）
 - `GET /api/config` — 前端动态配置（public_url 等）
 
